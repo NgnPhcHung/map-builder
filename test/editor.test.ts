@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { MAX_STEPS, createEditor, emptyMap, hitTest } from '../src/editor.ts'
-import type { Editor, Selection } from '../src/editor.ts'
+import type { Editor, Selection, Tool } from '../src/editor.ts'
 import type { Point, RoadPoint } from '../src/curve.ts'
 import { bridgesOf } from '../src/bridges.ts'
 import { exportMap, openFile } from '../src/files.ts'
 import { GROUPS, crownAt, familyOf, turnOfRoad } from '../src/items.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
-import type { Road } from '../src/map-file.ts'
+import type { MapFile, Road } from '../src/map-file.ts'
 import { roadOfHole } from '../src/road-shape.ts'
 
 let time = 0
@@ -603,4 +603,166 @@ test('another group of the Object tool takes its first kind, so a click places w
   editor.setScatterGroup('bush')
   editor.setRandom(false)
   assert.equal(kind(), GROUPS.find(({ group }) => group === 'bush')!.kinds[0])
+})
+
+// -- The thing at the mouse --
+
+const seeded = (seed = 7) => () => (seed = (seed * 48271) % 2147483647) / 2147483647
+const straight = asphalt('a', 10.6, [[-60, -30], [60, -30]])
+const onRoad = (patch: Partial<MapFile> = {}) => createEditor({ ...emptyMap(), roads: [straight], ...patch }, seeded())
+/** The thing without its id: each call of `preview` makes a new one. */
+const bare = (thing: object | undefined) => ({ ...thing, id: '' })
+const listOf = { object: 'objects', hole: 'holes', gate: 'gates', wall: 'walls' } as const
+
+test('preview gives what the next click adds, for each tool that places a thing', () => {
+  const editor = onRoad()
+  // The gate near the end of the road snaps to it; the last click is outside the map
+  const clicks: [keyof typeof listOf, Point][] = [['object', [10, 10]], ['hole', [3, -29]], ['gate', [59.5, -30.5]], ['gate', [0, -30]], ['wall', [20, 20]], ['object', [9999, 0]]]
+  for (const [tool, at] of clicks) {
+    editor.setTool(tool)
+    const found = editor.preview(at, 1)
+    click(editor, at)
+    const placed = editor.getSnapshot().map[listOf[tool]]
+    assert.equal(found?.kind, tool)
+    assert.equal(found.index, placed.length - 1)
+    assert.deepEqual(bare(found.value), bare(placed.at(-1)))
+  }
+  assert.equal(editor.getSnapshot().map.gates.length, 2)
+  assert.equal(editor.getSnapshot().map.objects.length, 2)
+})
+
+test('the next object is rolled before the click, and anew after it, for another kind and another tool', () => {
+  const editor = createEditor(emptyMap(), seeded())
+  const roll = (at: Point) => {
+    const found = editor.preview(at, 1)
+    assert.ok(found?.kind === 'object')
+    const { asset, turn, scale, seed } = found.value
+    return { asset, turn, scale, seed }
+  }
+  editor.setTool('object')
+  const first = roll([0, 0])
+  assert.deepEqual(roll([5, 5]), first)
+  click(editor, [0, 0])
+  const second = roll([0, 0])
+  assert.notDeepEqual(second, first)
+  // The same card again keeps the roll
+  editor.setKind(editor.getSnapshot().kind)
+  editor.setTool('object')
+  assert.deepEqual(roll([0, 0]), second)
+  editor.setKind('Tree_Banyan')
+  const banyan = roll([0, 0])
+  assert.match(banyan.asset, /^Tree_Banyan/)
+  assert.notEqual(banyan.turn, second.turn)
+  editor.setTool('wall')
+  editor.setTool('object')
+  assert.notEqual(roll([0, 0]).turn, banyan.turn)
+  editor.setScatterGroup('rock')
+  assert.equal(familyOf(roll([0, 0]).asset), editor.getSnapshot().kind)
+})
+
+test('preview takes the road seen in 3D and the bridges, as press does', () => {
+  const { editor, press, holes } = holesOn(crossing)
+  const { bridges } = bridgesOf(crossing)
+  assert.equal(editor.preview([0, 0], 1, { road: 'lower' }, bridges), undefined)
+  assert.equal(editor.preview([0, 8], 1, null, bridges), undefined)
+  for (const [at, road] of [[[0, 0], 'deck'], [[12, 0], 'lower']] satisfies [Point, string][]) {
+    const found = editor.preview(at, 1, { road }, bridges)
+    press(at, { road })
+    assert.deepEqual(bare(found?.value), bare(holes().at(-1)))
+  }
+  assert.equal(holes().length, 2)
+})
+
+test('with Random on the gate still has its preview, as Random does not change a gate', () => {
+  const editor = onRoad()
+  editor.setRandom(true)
+  editor.setTool('gate')
+  const found = editor.preview([0, -30], 1)
+  click(editor, [0, -30])
+  assert.equal(found?.kind, 'gate')
+  assert.deepEqual(bare(found.value), bare(editor.getSnapshot().map.gates.at(-1)))
+  for (const tool of ['object', 'hole', 'wall'] as const) {
+    editor.setTool(tool)
+    assert.equal(editor.preview([0, -30], 1), undefined, tool)
+  }
+})
+
+test('no preview when the click would add nothing', () => {
+  const editor = onRoad()
+  assert.equal(editor.preview([0, -30], 1), undefined)
+  for (const tool of ['asphalt', 'dirt', 'brush', 'grass', 'scale', 'picture'] as const) {
+    editor.setTool(tool)
+    assert.equal(editor.preview([0, -30], 1), undefined, tool)
+  }
+  editor.setTool('hole')
+  assert.equal(editor.preview([0, 50], 1), undefined)
+  editor.setTool('gate')
+  click(editor, [-59, -30])
+  click(editor, [59, -30])
+  assert.equal(editor.preview([0, -30], 1), undefined)
+
+  for (const tool of ['object', 'hole', 'wall'] as const) {
+    const random = onRoad()
+    random.setTool(tool)
+    assert.ok(random.preview([0, -30], 1))
+    random.setRandom(true)
+    assert.equal(random.preview([0, -30], 1), undefined, tool)
+  }
+
+  const rocks = Array.from({ length: LIMITS.objects }, (_, i) => rock(`o${i}`, 0, 0))
+  const walls = Array.from({ length: LIMITS.walls }, (_, i) => ({ id: `w${i}`, asset: 'Wall_Stone', x: 0, z: 0, turn: 0, pieces: [] }))
+  const holes = Array.from({ length: LIMITS.holes }, (_, i) => ({ id: `h${i}`, asset: 'Road_Pothole', x: 0, z: -30, turn: 0 }))
+  const long = { id: 'long', asset: 'Wall_Stone', x: 0, z: 0, turn: 0, pieces: Array<string>(LIMITS.allPieces).fill('Straight_A') }
+  const fullMaps: [Tool, Partial<MapFile>][] = [['object', { objects: rocks }], ['wall', { walls }], ['wall', { walls: [long] }], ['hole', { holes }]]
+  for (const [tool, patch] of fullMaps) {
+    const full = onRoad(patch)
+    full.setTool(tool)
+    assert.equal(full.preview([0, -30], 1), undefined, tool)
+  }
+})
+
+test('preview changes neither the map, the notice, the selection nor the undo steps', () => {
+  const editor = onRoad()
+  editor.setTool('wall')
+  click(editor, [20, 20])
+  editor.setTool('hole')
+  click(editor, [0, 50])
+  assert.notEqual(editor.getSnapshot().notice, '')
+  const before = editor.getSnapshot()
+  let told = 0
+  editor.subscribe(() => told++)
+  editor.preview([0, -30], 1)
+  editor.preview([0, 50], 1)
+  assert.equal(editor.getSnapshot(), before)
+  assert.equal(told, 0)
+  editor.undo()
+  assert.equal(editor.getSnapshot().map.walls.length, 0)
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('Escape puts the card down: Select; a road being drawn is dropped first', () => {
+  const editor = onRoad()
+  for (const tool of ['asphalt', 'dirt', 'sand', 'wet', 'object', 'brush', 'grass', 'hole', 'gate', 'wall'] as const) {
+    editor.setTool(tool)
+    editor.escape()
+    assert.equal(editor.getSnapshot().tool, 'select', tool)
+  }
+  editor.setTool('asphalt')
+  click(editor, [0, 0])
+  editor.escape()
+  assert.deepEqual([editor.getSnapshot().tool, editor.getSnapshot().draft], ['asphalt', []])
+  // The wall that was just placed stays selected for the panel, until the next Escape
+  editor.setTool('wall')
+  click(editor, [20, 20])
+  editor.escape()
+  assert.equal(editor.getSnapshot().tool, 'select')
+  assert.ok(editor.getSnapshot().selection)
+  editor.escape()
+  assert.equal(editor.getSnapshot().selection, undefined)
+  // For these Escape starts again, as their hint says
+  for (const tool of ['scale', 'picture'] as const) {
+    editor.setTool(tool)
+    editor.escape()
+    assert.equal(editor.getSnapshot().tool, tool)
+  }
 })

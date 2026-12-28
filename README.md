@@ -160,6 +160,8 @@ Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The deta
 - Road: click to add points, drag to correct them. Wall: click to place the start, then add pieces with buttons. The road curve comes from Three.js, same version as the game.
 - Brush: fills a painted area with mixed trees, rocks or grass, with random shape, turn and size, none on a road.
 - Grass: paints squares of high, normal or mixed grass, as a field or as single plates. Painting over a square replaces it, Alt + paint removes grass. It leaves out wall areas and, in a map without gates, the garage. The pieces between high and mixed grass are chosen and turned by themselves.
+- With a card of One, a hole, the gate or a wall, a half clear picture hangs at the mouse, in both views. It shows what the next click places, with the same place, turn and size, and there is none where a click would be refused. The next object is rolled before the click. There is no picture with a finger or a pen, while a mouse button is held, or during a ride. With Random on only the gate has one, as Random does not change a gate.
+- A card stays taken after a click. "Done" (at the right of the tabs) or Escape goes back to Select. Escape first drops a road that is being drawn.
 - Random (a switch beside the cards of One, Brush, Grass, Holes and Walls): one click or stroke picks the number, types and radius by itself.
 - A random wall needs a road within 30 m. It runs along that road and faces it.
 - Problems: errors are shown live and block Save. A tight bend is only a warning: this is not built, because the smallest bend radius is still an open question.

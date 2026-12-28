@@ -11,6 +11,7 @@ import { createGrassStroke } from './grass.ts'
 import type { GrassBrush } from './grass.ts'
 import { heightAt, heightOf, withHeight } from './heights.ts'
 import { GROUPS, SEEDS, crownAt, familyOf, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
+import type { Found } from './items.ts'
 import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
@@ -48,6 +49,8 @@ const DOUBLE_MS = 400
 const clamp = (value: number) => Math.min(LIMITS.coordinate, Math.max(-LIMITS.coordinate, value))
 export const isRoadTool = (tool: Tool): tool is Surface => SURFACES.some((surface) => surface === tool)
 export const isPaintTool = (tool: Tool) => tool === 'brush' || tool === 'grass' // a circle at the mouse, painted while held
+export const isPlaceTool = (tool: Tool) => tool === 'object' || tool === 'hole' || tool === 'gate' || tool === 'wall' // one click places
+export const isCardTool = (tool: Tool) => tool !== 'select' && tool !== 'scale' && tool !== 'picture' // a card of the tray is taken
 export const inside = ([x, z]: Point): Point => [clamp(x), clamp(z)]
 
 const same = (a: RoadPoint, b: RoadPoint) => a[0] === b[0] && a[1] === b[1]
@@ -125,6 +128,16 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   let selection: Selection | undefined
   let tool: Tool = 'select'
   let kind = 'Tree_Pine'
+  // Rolled before the click, as the picture at the mouse shows it
+  let nextObject: MapObject | undefined
+  const rollNext = () => {
+    nextObject = newObject(kind, [0, 0], random)
+  }
+  const takeKind = (next: string) => {
+    if (next === kind) return
+    kind = next
+    rollNext()
+  }
   let holeKind = 'Road_Pothole'
   let wallKind = 'Wall_Stone'
   let draft: readonly Point[] = []
@@ -245,12 +258,16 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     return { ...map, holes: map.holes.with(index, next) }
   }
 
+  /** Why one more piece in this wall, or in a new one, is not allowed. */
+  const piecesFull = (wall?: Wall) => {
+    if (wall && wall.pieces.length >= LIMITS.wallPieces) return `No more than ${LIMITS.wallPieces} pieces in one wall`
+    if (map.walls.reduce((sum, { pieces }) => sum + pieces.length, 0) >= LIMITS.allPieces) return `No more than ${LIMITS.allPieces} wall pieces in the map`
+  }
   /** Whether one more wall piece is allowed; if not, the notice says why. */
-  const roomForPiece = (wall?: Wall) => {
-    if (wall && wall.pieces.length >= LIMITS.wallPieces) notice = `No more than ${LIMITS.wallPieces} pieces in one wall`
-    else if (map.walls.reduce((sum, { pieces }) => sum + pieces.length, 0) >= LIMITS.allPieces) notice = `No more than ${LIMITS.allPieces} wall pieces in the map`
-    else return true
-    return false
+  const roomForPiece = (wall: Wall) => {
+    const full = piecesFull(wall)
+    if (full) notice = full
+    return !full
   }
   const selectedWall = () => map.walls.find((wall) => wall.id === selection?.item)
   /** One button of the selected wall: one undo step. */
@@ -295,57 +312,85 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     }
   }
 
-  /** One click of the Object, Hole, Gate or Wall tool. */
-  const place = (at: Point, tolerance: number, seen: Selection | null | undefined, bridges: readonly Bridge[]) => {
-    const [x, z] = at
-    notice = ''
-    // In 3D `seen` is the road at the mouse, or null. Only a road under the click and as high as that one there takes a hole: the seen one, or one it joins in a junction
+  /** Where a hole can go. In 3D `seen` is the road at the mouse, or null. */
+  const holeGround = (at: Point, seen: Selection | null | undefined, bridges: readonly Bridge[]) => {
+    // Only a road under the click and as high as the seen one there takes a hole: the seen one, or one it joins in a junction
     const seenRoad = map.roads.find(({ id }) => id === seen?.road)
     const level = seenRoad && heightBeside(seenRoad, bridges, at)
-    const holeRoads = seen === undefined ? map.roads : roadsAt(map.roads, at).filter((road) => level !== undefined && Math.abs(heightBeside(road, bridges, at) - level) <= UNEVEN).reverse() // back to the order of the map, for roadsAt below
-    const belongs = (hole: Hole, roads: readonly Road[]) => {
+    const roads = seen === undefined ? map.roads : roadsAt(map.roads, at).filter((road) => level !== undefined && Math.abs(heightBeside(road, bridges, at) - level) <= UNEVEN).reverse() // back to the order of the map, for roadsAt
+    const belongs = (hole: Hole, of: readonly Road[]) => {
       const road = roadOfHole(hole, map.roads, bridges)
-      return road !== undefined && roads.includes(road)
+      return road !== undefined && of.includes(road)
     }
-    const holeOff = seen === undefined ? HOLE_OFF : HOLE_UNDER
-    if (tool === 'object' && randomOn) scatter(at)
-    else if (tool === 'object') {
-      if (map.objects.length >= LIMITS.objects) notice = `No more than ${LIMITS.objects} objects`
-      else change({ objects: [...map.objects, newObject(kind, at, random)] })
-    } else if (tool === 'hole' && randomOn) {
-      const added = randomHoles({ ...map, roads: holeRoads }, at, random).filter((hole) => seen === undefined || belongs(hole, holeRoads))
-      if (map.holes.length >= LIMITS.holes) notice = `No more than ${LIMITS.holes} holes`
-      else if (!added.length) notice = holeOff
-      else change({ holes: [...map.holes, ...added] })
-    } else if (tool === 'hole') {
+    return { roads, belongs, off: seen === undefined ? HOLE_OFF : HOLE_UNDER }
+  }
+
+  /** One click of the Hole tool with Random on. */
+  const scatterHoles = (at: Point, seen: Selection | null | undefined, bridges: readonly Bridge[]) => {
+    const { roads, belongs, off } = holeGround(at, seen, bridges)
+    const added = randomHoles({ ...map, roads }, at, random).filter((hole) => seen === undefined || belongs(hole, roads))
+    if (map.holes.length >= LIMITS.holes) notice = `No more than ${LIMITS.holes} holes`
+    else if (!added.length) notice = off
+    else change({ holes: [...map.holes, ...added] })
+  }
+
+  /** What a click of the Object, Hole, Gate or Wall tool adds here without Random, or why it adds nothing. */
+  const toPlace = (at: Point, tolerance: number, seen: Selection | null | undefined, bridges: readonly Bridge[]): Found | string | undefined => {
+    const [x, z] = at
+    if (tool === 'object') {
+      if (map.objects.length >= LIMITS.objects) return `No more than ${LIMITS.objects} objects`
+      return nextObject && { kind: 'object', index: map.objects.length, value: { ...nextObject, x, z } }
+    }
+    if (tool === 'hole') {
+      if (map.holes.length >= LIMITS.holes) return `No more than ${LIMITS.holes} holes`
+      const { roads, belongs, off } = holeGround(at, seen, bridges)
       // The road on top first; its direction is the turn of the hole
-      const near = roadsAt(holeRoads, at)
+      const near = roadsAt(roads, at)
       const hole = near
         .map((road): Hole => ({ id: crypto.randomUUID(), asset: holeKind, x, z, turn: turnOfRoad(road.points, at) }))
         // In 3D it must belong to the road that gave the turn, not to one above it
         .find((next, i) => (seen === undefined ? holeFits(next) : belongs(next, [near[i]])))
-      if (map.holes.length >= LIMITS.holes) notice = `No more than ${LIMITS.holes} holes`
-      else if (!hole) notice = holeOff
-      else change({ holes: [...map.holes, hole] })
-    } else if (tool === 'wall') {
-      if (map.walls.length >= LIMITS.walls) notice = `No more than ${LIMITS.walls} walls`
-      else if (randomOn) scatterWall(at)
-      else if (roomForPiece()) {
-        const id = crypto.randomUUID()
-        change({ walls: [...map.walls, { id, asset: wallKind, x, z, turn: 0, pieces: [nextStraight(wallKind, [])] }] })
-        selection = { item: id }
-      }
-    } else if (map.gates.length >= 2) notice = 'A map has 0 or 2 gates'
+      return hole ? { kind: 'hole', index: map.holes.length, value: hole } : off
+    }
+    if (tool === 'wall') {
+      const full = map.walls.length >= LIMITS.walls ? `No more than ${LIMITS.walls} walls` : piecesFull()
+      return full ?? { kind: 'wall', index: map.walls.length, value: { id: crypto.randomUUID(), asset: wallKind, x, z, turn: 0, pieces: [nextStraight(wallKind, [])] } }
+    }
+    if (map.gates.length >= 2) return 'A map has 0 or 2 gates'
+    const snap = gateSnap(map.roads, at, tolerance, map.gates.length)
+    // The width is from the road the gate stands on: after a snap, the road that was snapped to
+    const road = snap ? map.roads.findLast((other) => {
+      const own = gateSnap([other], at, tolerance)
+      return own?.x === snap.x && own.z === snap.z
+    }) : roadsAt(map.roads, at)[0]
+    const width = road?.width ?? WIDTHS.asphalt
+    const spot = snap ?? { x, z, turn: road ? turnOfRoad(road.points, at) : 0 }
+    return { kind: 'gate', index: map.gates.length, value: { id: crypto.randomUUID(), ...spot, height: 0, width } }
+  }
+
+  const add = (found: Found) => {
+    if (found.kind === 'object') {
+      change({ objects: [...map.objects, found.value] })
+      rollNext()
+    } else if (found.kind === 'hole') change({ holes: [...map.holes, found.value] })
+    else if (found.kind === 'gate') change({ gates: [...map.gates, found.value] })
     else {
-      const snap = gateSnap(map.roads, at, tolerance, map.gates.length)
-      // The width is from the road the gate stands on: after a snap, the road that was snapped to
-      const road = snap ? map.roads.findLast((other) => {
-        const own = gateSnap([other], at, tolerance)
-        return own?.x === snap.x && own.z === snap.z
-      }) : roadsAt(map.roads, at)[0]
-      const width = road?.width ?? WIDTHS.asphalt
-      const spot = snap ?? { x, z, turn: road ? turnOfRoad(road.points, at) : 0 }
-      change({ gates: [...map.gates, { id: crypto.randomUUID(), ...spot, height: 0, width }] })
+      change({ walls: [...map.walls, found.value] })
+      selection = { item: found.value.id }
+    }
+  }
+
+  /** One click of the Object, Hole, Gate or Wall tool. */
+  const place = (at: Point, tolerance: number, seen: Selection | null | undefined, bridges: readonly Bridge[]) => {
+    notice = ''
+    if (randomOn && tool === 'object') scatter(at)
+    else if (randomOn && tool === 'hole') scatterHoles(at, seen, bridges)
+    // At the most walls the click says so, as without Random
+    else if (randomOn && tool === 'wall' && map.walls.length < LIMITS.walls) scatterWall(at)
+    else {
+      const found = toPlace(at, tolerance, seen, bridges)
+      if (typeof found === 'string') notice = found
+      else if (found) add(found)
     }
     emit()
   }
@@ -433,6 +478,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     setTool: (next: Tool) => {
       endDrag()
       finish()
+      if (next === 'object' && tool !== 'object') rollNext()
       tool = next
       rerollGrass()
       if (next !== 'select') selection = undefined
@@ -442,7 +488,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     },
     setKind: (next: string) => {
       if (!ASSETS.has(next) && !shapesOf(next).length) return
-      kind = next
+      takeKind(next)
       emit()
     },
     setBrush: (patch: { group?: Asset['group']; radius?: number; density?: Density }) => {
@@ -482,7 +528,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       scatterGroup = next
       // Only the kinds of this group are on the screen, and a click must not place another one
       const kinds = kindsOf(next)
-      if (!kinds.includes(familyOf(kind))) kind = kinds[0]
+      if (!kinds.includes(familyOf(kind))) takeKind(kinds[0])
       emit()
     },
     paintTo,
@@ -565,7 +611,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
         else addDraftPoint(at, tolerance)
         return 'done'
       }
-      if (tool !== 'select') {
+      if (isPlaceTool(tool)) {
         if (!double) place(at, tolerance, seen, bridges)
         return 'done'
       }
@@ -578,6 +624,14 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       notice = ''
       emit()
       return !hit ? 'empty' : hit.item !== undefined ? 'item' : hit.point === undefined ? 'done' : 'point'
+    },
+
+    /** What a click of the Object, Hole, Gate or Wall tool would add here, for the picture at the mouse. Nothing for what Random picks: the result is not known. */
+    preview: (where: Point, tolerance: number, seen?: Selection | null, bridges: readonly Bridge[] = []): Found | undefined => {
+      // A gate has no Random
+      if (!isPlaceTool(tool) || (randomOn && tool !== 'gate')) return
+      const found = toPlace(inside(where), tolerance, seen, bridges)
+      if (typeof found !== 'string') return found
     },
 
     /** Moves the selected point, object, hole, gate or wall; all moves until endDrag are one undo step. `tolerance` is for the gate snap. */
@@ -623,7 +677,11 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       }
       endDrag()
       if (draft.length) draft = []
-      else selection = undefined
+      // The card goes back first, and what is selected stays
+      else if (isCardTool(tool)) {
+        tool = 'select'
+        last = undefined
+      } else selection = undefined
       notice = ''
       emit()
     },

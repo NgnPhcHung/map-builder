@@ -7,12 +7,20 @@ import { drawGrass } from './draw-grass.ts'
 import { drawErrors, drawItems, drawWalls } from './draw-items.ts'
 import { WIDTHS, isPaintTool, isRoadTool } from './editor.ts'
 import type { EditorState, Surface } from './editor.ts'
+import type { Found } from './items.ts'
 import { HOUSE, KEEP_FREE, PLAYER_START } from './map-file.ts'
-import type { Wall } from './map-file.ts'
+import type { MapFile, Wall } from './map-file.ts'
 import type { PictureState } from './picture-store.ts'
 import { toWorld } from './picture.ts'
 
 export const COLOURS: Record<Surface, string> = { asphalt: '#55585e', dirt: '#b08454', sand: '#e9c46a', wet: '#6b4527' }
+
+/** The thing a click would add to `map`, drawn as the map draws it once it is there. The caller makes it half clear. */
+export function drawGhost(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, thing: Found, map: MapFile, sheet?: CanvasImageSource) {
+  if (thing.kind === 'wall') return drawWalls(ctx, cam, width, height, [thing.value], undefined, new Set())
+  const alone = { ...map, objects: thing.kind === 'object' ? [thing.value] : [], holes: thing.kind === 'hole' ? [thing.value] : [], gates: thing.kind === 'gate' ? [thing.value] : [] }
+  drawItems(ctx, cam, width, height, alone, undefined, sheet, { objects: map.objects.length, gates: map.gates.length })
+}
 
 /** Sizes are CSS pixels: the caller has already scaled the context for the screen density. */
 export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, state: EditorState, mouse?: Point, errors: ReadonlySet<string> = new Set(), picture?: PictureState<ImageBitmap>, bridges: readonly Bridge[] = [], sheet?: CanvasImageSource) {

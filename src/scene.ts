@@ -4,6 +4,7 @@ import { GRASS_SIZE, HOLES } from './assets.ts'
 import type { Bridge } from './bridges.ts'
 import { distanceToRoad, lineOf } from './curve.ts'
 import { SEEDS } from './items.ts'
+import type { Found } from './items.ts'
 import type { Gate, GrassSquare, Hole, MapFile, Road, Wall } from './map-file.ts'
 import type { Models } from './models.ts'
 import { plant } from './plant.ts'
@@ -16,6 +17,8 @@ export type MapScene = {
   scene: Scene
   /** Changes only what is different. `held`: a drag or a stroke goes on, and the grass is not cut anew for the roads until a call without it. */
   update: (map: MapFile, bridges: readonly Bridge[], held?: boolean) => void
+  /** The thing a click would place, half clear. Nothing takes it away. A click does not see it. */
+  ghost: (thing: Found | undefined) => void
   /** The id of the object, wall or unknown hole behind an instance of the batch 'things'. */
   thingAt: (batchId: number) => string | undefined
   dispose: () => void
@@ -53,12 +56,15 @@ export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Mod
   const things = createThings(scene, models)
   const gates = createGates(scene)
   const home = homeOf(models.home)
+  const ghost = createGhost(scene, models)
 
   let cutting = map.roads // the roads the blades are cut by
+  let shown = { map, bridges, raised: 0 }
   // A map is never changed in place: what is the same object as before is left as it is
   const update = (map: MapFile, bridges: readonly Bridge[], held = false) => {
     const { changed, raised } = roads.update(map.roads, bridges)
     holes.update(map, bridges, changed, raised)
+    shown = { map, bridges, raised }
     things.update(sourcesOf(map, models))
     grassGround.update(map.grass)
     // Cutting the grass beside a dragged road anew takes most of the time of a picture
@@ -76,9 +82,9 @@ export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Mod
     // The grass frees its own parts
     grass.root.removeFromParent()
     grass.dispose()
-    freeAll([scene, home], [...grassGround.shared, ...roads.shared(), ...holes.shared, ...gates.shared])
+    freeAll([scene, home], [...grassGround.shared, ...roads.shared(), ...holes.shared, ...gates.shared, ...ghost.shared])
   }
-  return { scene, update, thingAt: things.thingAt, dispose }
+  return { scene, update, ghost: (thing) => ghost.show(thing, shown.map, shown.bridges, shown.raised), thingAt: things.thingAt, dispose }
 }
 
 // -- Ground --
@@ -207,7 +213,7 @@ function canReach(road: Road, hole: Hole): boolean {
 }
 
 /** A hole with an unknown name is not here: it is a red box among the things. */
-function createHoles(scene: Scene, shapes: Models['shapes']) {
+function createHoles(scene: Object3D, shapes: Models['shapes']) {
   const painted = new MeshLambertMaterial({ color: '#26221f', ...LOOK, ...FLAT })
   const raised = new MeshLambertMaterial({ color: '#26221f', ...LOOK, ...towardCamera(1) })
   let parts = new Map<Hole, Mesh>()
@@ -281,7 +287,7 @@ function redBox(): BufferGeometry {
 }
 
 /** One mesh for all objects and walls, with one shape for each name. A plant has one for each name and seed. */
-function createThings(scene: Scene, models: Models) {
+function createThings(scene: Object3D, models: Models, name = 'things') {
   let batch: BatchedMesh | undefined
   const shapeIds = new Map<string, number>() // a shape stays in the batch until the end
   const placed = new Map<object, number[]>() // the instances of each source
@@ -293,7 +299,7 @@ function createThings(scene: Scene, models: Models) {
     const indices = shapes.reduce((sum, shape) => sum + (shape.index?.count ?? 0), 0)
     if (!batch) {
       batch = new BatchedMesh(count, vertices, indices, new MeshLambertMaterial({ vertexColors: true, ...LOOK }))
-      batch.name = 'things'
+      batch.name = name
       batch.sortObjects = false
       scene.add(batch)
       return batch
@@ -361,7 +367,7 @@ function createThings(scene: Scene, models: Models) {
 
 // -- Gates and home --
 
-function createGates(scene: Scene) {
+function createGates(scene: Object3D) {
   const material = new MeshLambertMaterial({ color: '#d9822b' })
   const post = new BoxGeometry(GATE_THICK, GATE_HEIGHT, GATE_THICK)
   let parts = new Map<Gate, { frame: Group; beam: BufferGeometry }>()
@@ -405,6 +411,33 @@ function homeOf(home: Group): Object3D {
     drive.renderOrder = ORDER.drive
   }
   return copy
+}
+
+// -- The thing at the mouse --
+
+const HALF = { transparent: true, opacity: 0.5, forceSinglePass: true }
+
+/** Built as a placed thing is, so both are in the same place. It has its own batch and materials, and its own names, so no click finds it. */
+function createGhost(scene: Scene, models: Models) {
+  const root = new Group()
+  root.name = 'ghost'
+  scene.add(root)
+  const things = createThings(root, models, 'ghost-things')
+  const holes = createHoles(root, models.shapes)
+  const gates = createGates(root)
+  // Half clear things are drawn after the depth plane, so a flat hole is tested against it and pulled in front of it
+  Object.assign(holes.shared[0], { depthTest: true }, towardCamera(4))
+
+  const show = (thing: Found | undefined, { roads }: MapFile, bridges: readonly Bridge[], raised: number) => {
+    const only: MapFile = { version: 1, id: '', roads, gates: [], objects: thing?.kind === 'object' ? [thing.value] : [], walls: thing?.kind === 'wall' ? [thing.value] : [], holes: thing?.kind === 'hole' ? [thing.value] : [] }
+    things.update(sourcesOf(only, models))
+    holes.update(only, bridges, [], raised)
+    gates.update(thing?.kind === 'gate' ? [thing.value] : [])
+    root.traverse((object) => {
+      if (object instanceof Mesh) for (const material of [object.material].flat()) Object.assign(material, HALF)
+    })
+  }
+  return { show, shared: [...holes.shared, ...gates.shared] }
 }
 
 // -- Free the graphics card --

@@ -4,9 +4,11 @@ import type { PerspectiveCamera } from 'three'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Bridge } from './bridges.ts'
 import type { Point } from './curve.ts'
+import { isPlaceTool } from './editor.ts'
 import type { Editor } from './editor.ts'
 import { heightOf } from './heights.ts'
 import { findItem } from './items.ts'
+import type { Found } from './items.ts'
 import type { Marks } from './marks.ts'
 import { heightOn, onLevel } from './pick.ts'
 import type { Seen } from './pick.ts'
@@ -28,10 +30,12 @@ type Parts = {
   moved: (mouse: Point | undefined) => void // the place of the mouse on the ground
 }
 
-export function createTools({ canvas, camera, orbit, editor, marks, seen, bridges, moved }: Parts): Pick<ViewControls, 'isPressed' | 'space'> & { release: () => void; dispose: () => void } {
+/** `atMouse`: what a click where the mouse stands would add, for the picture that hangs there. */
+export function createTools({ canvas, camera, orbit, editor, marks, seen, bridges, moved }: Parts): Pick<ViewControls, 'isPressed' | 'space'> & { atMouse: () => Found | undefined; release: () => void; dispose: () => void } {
   const raycaster = new Raycaster()
   let press: Press | undefined
   let pointer: [number, number] | undefined // where the mouse is, in pixels of the canvas
+  let hover: [number, number] | undefined // the same, but only for a mouse with no button down
   let space = false
 
   // -- Places --
@@ -128,8 +132,8 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     return { id, move: follow(x, y, from, level, found.kind === 'wall' ? hit.at : from) }
   }
 
-  /** A tool that places or paints. */
-  const use = (x: number, y: number, { pointerId: id, timeStamp, altKey }: PointerEvent): Press | undefined => {
+  /** What a press of a tool that places or paints passes on from this place of the picture. */
+  const target = (x: number, y: number) => {
     const { tool, map } = editor.getSnapshot()
     // Hole and Gate go on the road that is seen, or on a hole in it; all else goes on the ground
     const hit = tool === 'hole' || tool === 'gate' ? seen(rayAt(x, y)) : undefined
@@ -140,7 +144,14 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     // The Hole tool also needs the road that is seen there: no other road may get the hole
     const road = found?.kind === 'hole' ? roadOfHole(found.value, map.roads, bridges())?.id : hit?.selection.road
     const seenRoad = road === undefined ? null : { road }
-    if (editor.press(where, reach(where, onRoad?.y), timeStamp, altKey, tool === 'hole' ? seenRoad : undefined, bridges()) !== 'stroke') return { id }
+    return { where, tolerance: reach(where, onRoad?.y), seen: tool === 'hole' ? seenRoad : undefined, bridges: bridges() }
+  }
+
+  /** A tool that places or paints. */
+  const use = (x: number, y: number, { pointerId: id, timeStamp, altKey }: PointerEvent): Press | undefined => {
+    const click = target(x, y)
+    if (!click) return
+    if (editor.press(click.where, click.tolerance, timeStamp, altKey, click.seen, click.bridges) !== 'stroke') return { id }
     return {
       id,
       move: (toX, toY) => {
@@ -150,9 +161,22 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     }
   }
 
+  const atMouse = () => {
+    // No free view on the road of a ride
+    if (!hover || space || !orbit.enabled || !isPlaceTool(editor.getSnapshot().tool)) return
+    const click = target(...hover)
+    return click && editor.preview(click.where, click.tolerance, click.seen, click.bridges)
+  }
+
   // -- Events --
 
+  /** A finger or a pen has no picture that follows it, and a drag of any button has none. With Ctrl or Cmd a click turns the view. */
+  const watch = (event: PointerEvent) => {
+    hover = event.pointerType === 'mouse' && !event.buttons && !event.ctrlKey && !event.metaKey ? local(event) : undefined
+  }
   const onDown = (event: PointerEvent) => {
+    watch(event)
+    tell()
     // A second finger does nothing during a press. A second mouse button sends no pointerdown
     if (press) return event.stopImmediatePropagation()
     // The free view is off on the road of a ride
@@ -168,11 +192,12 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
   }
   const onMove = (event: PointerEvent) => {
     pointer = local(event)
+    watch(event)
     if (press?.id === event.pointerId) press.move?.(...pointer)
     tell()
   }
   const onLeave = () => {
-    pointer = undefined
+    pointer = hover = undefined
     tell()
   }
   /** Ends what is held, as one undo step. */
@@ -183,6 +208,8 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
   }
   const onEnd = (event: PointerEvent) => {
     if (press?.id === event.pointerId) release()
+    watch(event)
+    tell()
   }
 
   const listeners = new AbortController()
@@ -199,7 +226,9 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     isPressed: () => press?.move !== undefined,
     space: (down) => {
       space = down
+      tell()
     },
+    atMouse,
     release,
     dispose: () => {
       listeners.abort()

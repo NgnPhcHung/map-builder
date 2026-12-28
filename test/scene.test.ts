@@ -2,14 +2,16 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { BatchedMesh, Box3, Color, InstancedMesh, LOD, Material, Matrix4, Mesh, MeshLambertMaterial, Object3D, Quaternion, ShaderLib, Vector3 } from 'three'
+import { BatchedMesh, Box3, Color, InstancedMesh, LOD, Material, Matrix4, Mesh, MeshLambertMaterial, Object3D, Quaternion, Raycaster, ShaderLib, Vector3 } from 'three'
 import type { BufferGeometry, Scene } from 'three'
 import { bridgesOf } from '../src/bridges.ts'
 import { lineOf } from '../src/curve.ts'
 import type { Point } from '../src/curve.ts'
+import type { Found } from '../src/items.ts'
 import type { Grass, GrassSquare, MapFile, Road } from '../src/map-file.ts'
 import { loadModels } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
+import { seenAt } from '../src/pick.ts'
 import { plant } from '../src/plant.ts'
 import { topAt } from '../src/road-shape.ts'
 import { bladesOf, createGrass, cutsOf } from '../src/scene-grass.ts'
@@ -746,4 +748,102 @@ test('an instance knows its thing', () => {
   assert.equal(thingAt(0), undefined)
   update({ ...map, objects: [rock('b', 2, 2)] }, [])
   assert.equal(thingAt(0), 'b')
+})
+
+// -- The thing at the mouse --
+
+/** What the ghost shows now: the meshes of holes and gates, and the batch of objects and walls if it holds something. */
+function ghostOf(scene: Scene): Mesh[] {
+  const meshes: Mesh[] = []
+  scene.updateMatrixWorld(true)
+  scene.getObjectByName('ghost')?.traverse((object) => {
+    if (object instanceof Mesh && !(object instanceof BatchedMesh && !object.instanceCount)) meshes.push(object)
+  })
+  return meshes
+}
+
+const ghosts = {
+  tree: { kind: 'object', index: 0, value: { id: 'o', asset: 'Tree_Pine', x: 10, z: 20, turn: 1, scale: 1.2, seed: 3 } },
+  wall: { kind: 'wall', index: 0, value: { id: 'w', asset: 'Wall_Soil', x: 20, z: 30, turn: 0.5, pieces: ['Straight_A'] } },
+  hole: { kind: 'hole', index: 0, value: { id: 'h', asset: 'Road_Pothole', x: 0, z: 0, turn: 0 } },
+  gate: { kind: 'gate', index: 0, value: { id: 'g', x: 30, z: 0, height: 0, turn: 0.3, width: 10 } },
+} satisfies Record<string, Found>
+const hill = road('hill', [[-50, 0, 4], [50, 0, 4]])
+
+test('the thing at the mouse is half clear and stands where the placed one does', () => {
+  const { scene, ghost } = build(mapOf({ roads: [hill] }))
+  assert.deepEqual(ghostOf(scene), [])
+  const clear = () => ghostOf(scene).flatMap((mesh) => [mesh.material].flat()).every(({ transparent, opacity }) => transparent && opacity === 0.5)
+
+  ghost(ghosts.tree)
+  const [tree] = ghostOf(scene)
+  assert.ok(tree instanceof BatchedMesh)
+  stands(tree, 0, 10, 20, 1, 1.2)
+  const shape = plant(models.kit, 'Tree_Pine', { seed: 3 })
+  shape.computeBoundingBox()
+  assert.ok(shape.boundingBox && boxAt(tree, 0).equals(shape.boundingBox))
+  assert.ok(clear())
+  // It moves with the mouse: one thing, not one more each time
+  ghost({ ...ghosts.tree, value: { ...ghosts.tree.value, id: 'next', x: 11 } })
+  assert.equal(tree.instanceCount, 1)
+
+  ghost(ghosts.wall)
+  assert.equal(tree.instanceCount, 3)
+  assert.ok(clear())
+
+  for (const thing of [ghosts.hole, ghosts.gate]) {
+    ghost(thing)
+    const list = thing.kind === 'hole' ? { holes: [thing.value] } : { gates: [thing.value] }
+    const placed = build(mapOf({ roads: [hill], ...list })).scene
+    placed.updateMatrixWorld(true)
+    const own = placed.getObjectByName(`${thing.kind}:${thing.value.id}`)
+    const meshes: Mesh[] = []
+    own?.traverse((object) => {
+      if (object instanceof Mesh) meshes.push(object)
+    })
+    assert.ok(meshes.length)
+    assert.deepEqual(ghostOf(scene).flatMap(cornersOf), meshes.flatMap(cornersOf))
+    assert.ok(clear())
+  }
+
+  ghost(undefined)
+  assert.deepEqual(ghostOf(scene), [])
+  // The things of the map are as solid as before
+  const solid = build(mapOf({ objects: [ghosts.tree.value] }))
+  solid.ghost(ghosts.tree)
+  assert.equal(materialOf(thingsOf(solid.scene)).transparent, false)
+})
+
+test('the thing at the mouse is not picked and is freed with the scene', () => {
+  const built = build(mapOf({ roads: [hill] }))
+  const down = (scene: typeof built, x: number, z: number) => seenAt(scene, new Raycaster(new Vector3(x, 100, z), new Vector3(0, -1, 0)))?.selection
+  const freed = new Map<object, number>()
+  const count = (part: object) => {
+    freed.set(part, 0)
+    return () => freed.set(part, (freed.get(part) ?? 0) + 1)
+  }
+  // The listeners go on when a part is first seen: the next thing frees the hole and the beam of the last one
+  const show = (thing: Found) => {
+    built.ghost(thing)
+    for (const mesh of ghostOf(built.scene)) {
+      const { geometry } = mesh, material = materialOf(mesh)
+      if (!freed.has(geometry)) geometry.addEventListener('dispose', count(geometry))
+      if (!freed.has(material)) material.addEventListener('dispose', count(material))
+    }
+  }
+  for (const thing of Object.values(ghosts)) show(thing)
+  show(ghosts.tree)
+  assert.equal(down(built, 10, 20), undefined)
+  show(ghosts.hole)
+  assert.deepEqual(down(built, 0, 0), { road: 'hill' })
+  show(ghosts.gate)
+  // A ray down a post of the gate: it finds a placed gate, and goes through the ghost to the road
+  const post = [30 - Math.sin(0.3) * 5, -Math.cos(0.3) * 5] as const
+  assert.deepEqual(down(build(mapOf({ roads: [hill], gates: [ghosts.gate.value] })), ...post), { item: 'g' })
+  assert.deepEqual(down(built, ...post), { road: 'hill' })
+
+  built.dispose()
+  assert.ok(freed.size)
+  // The hole and the old beam were freed when the next one came, the rest is freed now: each part once
+  for (const times of freed.values()) assert.equal(times, 1)
 })

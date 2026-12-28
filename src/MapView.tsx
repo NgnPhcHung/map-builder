@@ -4,7 +4,7 @@ import { createBridgeFinder } from './bridge-finder.ts'
 import { fitCamera, gridStep, panBy, screenToWorld, zoomAt } from './camera.ts'
 import type { Camera } from './camera.ts'
 import type { Point } from './curve.ts'
-import { draw } from './draw.ts'
+import { draw, drawGhost } from './draw.ts'
 import { createEditor, inside, isPaintTool } from './editor.ts'
 import { Files } from './Files.tsx'
 import { findItem } from './items.ts'
@@ -28,6 +28,7 @@ export function MapView({ storage }: { storage: Storage }) {
   const rootRef = useRef<HTMLElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const ghostRef = useRef<HTMLCanvasElement>(null)
   const positionRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
   const lengthRef = useRef<HTMLSpanElement>(null)
@@ -107,9 +108,9 @@ export function MapView({ storage }: { storage: Storage }) {
 
   // The camera lives here, not in React state: moving the map renders nothing again.
   useEffect(() => {
-    const root = rootRef.current, stage = stageRef.current, canvas = canvasRef.current
-    const ctx = canvas?.getContext('2d')
-    if (!root || !stage || !canvas || !ctx) return
+    const root = rootRef.current, stage = stageRef.current, canvas = canvasRef.current, over = ghostRef.current
+    const ctx = canvas?.getContext('2d'), ghost = over?.getContext('2d')
+    if (!root || !stage || !canvas || !ctx || !over || !ghost) return
     let camera: Camera = { zoom: 1, panX: 0, panY: 0 }
     let width = 0, height = 0
     let frame = 0
@@ -118,6 +119,8 @@ export function MapView({ storage }: { storage: Storage }) {
     let drag: { id: number; x: number; y: number; point?: { from: Point; moved: boolean }; stroke?: boolean; picture?: { from: Place; angle?: number }; mark?: { moved: boolean } } | undefined
     let space = false
     let sheet: ImageBitmap | undefined
+    let pointed = false // by a mouse: a finger or a pen has no picture that follows it
+    let ghostFrame = 0
 
     const paint = () => {
       cancelAnimationFrame(frame)
@@ -132,6 +135,26 @@ export function MapView({ storage }: { storage: Storage }) {
       if (barRef.current) barRef.current.style.width = `${metres * camera.zoom}px`
       if (lengthRef.current) lengthRef.current.textContent = `${metres} m`
       showPosition()
+      paintGhost()
+    }
+    // The thing at the mouse has its own canvas: to draw all of a full map again takes 30 ms
+    const paintGhost = () => {
+      cancelAnimationFrame(ghostFrame)
+      ghostFrame = 0
+      const dpr = window.devicePixelRatio
+      ghost.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ghost.clearRect(0, 0, width, height)
+      if (!pointed || !mouse || drag || space) return
+      const thing = editor.preview(screenToWorld(camera, mouse.x, mouse.y), HIT / camera.zoom)
+      if (thing) drawGhost(ghost, camera, width, height, thing, editor.getSnapshot().map, sheet)
+    }
+    const hover = () => {
+      ghostFrame ||= requestAnimationFrame(paintGhost)
+    }
+    // Only a mouse with no button down has a picture that follows it
+    const watch = (event: PointerEvent) => {
+      pointed = event.pointerType === 'mouse' && !event.buttons
+      hover()
     }
     const showPosition = () => showPlace(mouse && screenToWorld(camera, mouse.x, mouse.y))
     const repaint = () => {
@@ -187,6 +210,7 @@ export function MapView({ storage }: { storage: Storage }) {
       space = down
       view3d.current?.space(down)
       showCursor()
+      hover()
     }
     const controls: FlatControls = {
       zoom: (factor) => show(zoomAt(camera, width / 2, height / 2, factor)),
@@ -237,8 +261,8 @@ export function MapView({ storage }: { storage: Storage }) {
       camera = width ? panBy(camera, (clientWidth - width) / 2, (clientHeight - height) / 2) : fitCamera(GARAGE, clientWidth, clientHeight)
       width = clientWidth
       height = clientHeight
-      canvas.width = Math.round(width * window.devicePixelRatio)
-      canvas.height = Math.round(height * window.devicePixelRatio)
+      over.width = canvas.width = Math.round(width * window.devicePixelRatio)
+      over.height = canvas.height = Math.round(height * window.devicePixelRatio)
       // Now, not in the next frame: a new canvas size is empty
       paint()
     }
@@ -273,6 +297,8 @@ export function MapView({ storage }: { storage: Storage }) {
       // A pinch arrives as ctrl + wheel with small steps; the limit keeps ctrl + mouse wheel calm
       const exponent = event.ctrlKey ? Math.max(-30, Math.min(30, pixels)) * 0.01 : pixels * 0.0015
       mouse = local(event.clientX, event.clientY)
+      // Over a button that lies on the map there is no picture
+      if (event.target !== canvas) pointed = false
       show(zoomAt(camera, mouse.x, mouse.y, Math.exp(-exponent)))
     }
 
@@ -287,6 +313,8 @@ export function MapView({ storage }: { storage: Storage }) {
     }
 
     const onDown = (event: PointerEvent) => {
+      // Before the return: the right button takes the picture away too
+      watch(event)
       if (drag || (event.button !== 0 && event.button !== 1)) return
       event.preventDefault() // no middle button auto scroll, no text selection
       // A typed width is saved before the selection changes
@@ -326,6 +354,7 @@ export function MapView({ storage }: { storage: Storage }) {
     }
     const onMove = (event: PointerEvent) => {
       mouse = local(event.clientX, event.clientY)
+      watch(event)
       const { draft, tool } = editor.getSnapshot()
       if (isPaintTool(tool)) repaint() // the circle follows the mouse
       if (drag?.id !== event.pointerId) {
@@ -357,6 +386,8 @@ export function MapView({ storage }: { storage: Storage }) {
       drag = { id: drag.id, x: event.clientX, y: event.clientY, mark: drag.mark }
     }
     const onUp = (event: PointerEvent) => {
+      // Before the return: a click of a placing tool and the right button start no drag
+      watch(event)
       if (drag?.id !== event.pointerId) return
       // lostpointercapture comes after pointerup, when drag is already gone
       if (drag.mark && !drag.mark.moved && event.type === 'pointerup') picture.addPoint(screenToWorld(camera, drag.x - canvas.getBoundingClientRect().left, drag.y - canvas.getBoundingClientRect().top))
@@ -368,6 +399,7 @@ export function MapView({ storage }: { storage: Storage }) {
     const onLeave = () => {
       mouse = undefined
       showPosition()
+      hover()
       const { draft, tool } = editor.getSnapshot()
       if (draft.length || isPaintTool(tool)) repaint()
     }
@@ -423,6 +455,7 @@ export function MapView({ storage }: { storage: Storage }) {
     canvas.addEventListener('pointerleave', onLeave)
     return () => {
       cancelAnimationFrame(frame)
+      cancelAnimationFrame(ghostFrame)
       unsubscribe()
       unsubscribeChecker()
       unsubscribePicture()
@@ -449,6 +482,7 @@ export function MapView({ storage }: { storage: Storage }) {
     <main ref={rootRef} className={riding ? 'riding' : undefined}>
       <div ref={stageRef} className='stage'>
         <canvas ref={canvasRef} hidden={view !== undefined} aria-label='Map, top view. The garage is locked.' />
+        <canvas ref={ghostRef} className='ghost' hidden={view !== undefined} aria-hidden='true' />
         {view && <view.Shown editor={editor} checker={checker} start={view.start} controls={view3d} ride={ride} showPlace={showPlace} fail={close3d} />}
         <Panel editor={editor}>
           <Files editor={editor} find={find} show={checker.show} saved={saved} off={storage.off} notice={storage.notice} />

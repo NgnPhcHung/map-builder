@@ -5,7 +5,7 @@ import { MathUtils, MOUSE, PerspectiveCamera, WebGLRenderer } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Bridge } from './bridges.ts'
 import type { Point } from './curve.ts'
-import { isPaintTool } from './editor.ts'
+import { isPaintTool, isPlaceTool } from './editor.ts'
 import type { Editor } from './editor.ts'
 import type { MapFile, Road } from './map-file.ts'
 import { createMarks } from './marks.ts'
@@ -195,6 +195,8 @@ export function View3d({ editor, checker, start, controls, ride, showPlace, fail
         camera.updateProjectionMatrix()
       }
       marks?.fit(camera, canvas.clientHeight)
+      // In each picture: the camera and the map can change under a mouse that stands still
+      mapScene.ghost(tools?.atMouse())
       renderer.render(mapScene.scene, camera)
     }
     const repaint = () => {
@@ -362,8 +364,8 @@ export function View3d({ editor, checker, start, controls, ride, showPlace, fail
           mouse = place
           tellPlace(place)
           const { tool, draft } = editor.getSnapshot()
-          // Only these marks go with the mouse
-          if (isPaintTool(tool) || draft.length) repaint()
+          // Only these go with the mouse
+          if (isPaintTool(tool) || isPlaceTool(tool) || draft.length) repaint()
         },
       })
       setReady(true)

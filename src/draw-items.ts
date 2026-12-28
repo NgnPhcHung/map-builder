@@ -125,11 +125,11 @@ export function drawErrors(ctx: CanvasRenderingContext2D, { zoom, panX, panY }: 
   }
 }
 
-/** `sheet`: the file of TOP. Without it, and for things that are small on the screen, shapes are drawn. */
-export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, { gates, holes, objects }: MapFile, selected?: string, sheet?: CanvasImageSource) {
+/** `sheet`: the file of TOP. Without it, and for things that are small on the screen, shapes are drawn. `before`: how many objects and gates of the map are not in `map`, when it is drawn in parts. */
+export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, { gates, holes, objects }: MapFile, selected?: string, sheet?: CanvasImageSource, before = { objects: 0, gates: 0 }) {
   const { zoom, panX, panY } = cam
   // Half the side of the picture of an object on the screen; 0: it is drawn as a shape
-  const smallest = objects.length > MANY ? PICTURE : TINY
+  const smallest = before.objects + objects.length > MANY ? PICTURE : TINY
   const halfOf = ({ asset, scale }: MapObject) => {
     const half = sheet ? (TOP.metres[asset] * scale * zoom) / 2 : 0
     return half > smallest ? half : 0
@@ -280,7 +280,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: num
     // Past one end of the gate bar
     const away = Math.max(metres * zoom, 12) / 2 + 12
     const px = panX + x * zoom + Math.sin(turn) * away, py = panY + z * zoom + Math.cos(turn) * away
-    const label = i === 0 ? 'In' : 'Out'
+    const label = before.gates + i === 0 ? 'In' : 'Out'
     ctx.strokeText(label, px, py)
     ctx.fillText(label, px, py)
   }

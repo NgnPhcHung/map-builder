@@ -47,7 +47,8 @@ test('a random click places objects inside the ranges, off the road and the gara
 })
 
 test('a random click with no room adds nothing', () => {
-  const editor = start('object')
+  // A seed whose two circles stay where nothing is allowed
+  const editor = start('object', {}, 2)
   editor.press([8, 20], 1, 0)
   editor.setScatterGroup('small')
   editor.press([8, 20], 1, 1000)

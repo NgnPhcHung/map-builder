@@ -5,7 +5,7 @@ import type { GrassKind } from './assets.ts'
 import { BRUSH_RADIUS } from './brush.ts'
 import type { Density } from './brush.ts'
 import { Card } from './Card.tsx'
-import { WIDTHS } from './editor.ts'
+import { WIDTHS, isCardTool } from './editor.ts'
 import type { Editor, EditorState, Surface, Tool } from './editor.ts'
 import { GROUPS, familyOf, labelOf, shapesOf } from './items.ts'
 import { NumberField, holeLabel, keepFocus } from './Panel.tsx'
@@ -198,6 +198,7 @@ export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray
         {TABS.filter(([tab]) => flat || tab !== 'screenshot').map(([tab, label]) => (
           <button key={tab} type='button' aria-pressed={open === tab} onClick={() => choose(tab)}>{label}</button>
         ))}
+        {isCardTool(tool) && <button type='button' className='done' onClick={() => editor.setTool('select')}>Done</button>}
         <button type='button' className='fold' aria-expanded={!folded} disabled={tool === 'scale'} onClick={() => setTray({ ...tray, folded: !folded })}>{folded ? 'Show' : 'Hide'}</button>
       </div>
       {!folded && (
