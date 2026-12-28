@@ -1,4 +1,6 @@
-import { CatmullRomCurve3, Vector3 } from 'three'
+// Deep imports: the first page stays small, with only the curve of Three.js in it
+import { CatmullRomCurve3 } from 'three/src/extras/curves/CatmullRomCurve3.js'
+import { Vector3 } from 'three/src/math/Vector3.js'
 
 export type Point = [number, number] // x, z
 export type RoadPoint = [number, number, number?] // x, z, height: no height is 0. The curve itself is flat.

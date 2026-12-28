@@ -16,6 +16,7 @@ import { Panel, keepFocus } from './Panel.tsx'
 import { boxOf, createChecker } from './problems.ts'
 import { Problems } from './Problems.tsx'
 import type { Storage } from './store.ts'
+import type { Start, View3d } from './View3d.tsx'
 
 const GARAGE: Box = {
   minX: Math.min(HOUSE.minX, KEEP_FREE.minX),
@@ -27,7 +28,7 @@ const GARAGE: Box = {
 const HIT = 8 // pixels around a point
 const SLOP = 3 // pixels a press may move and still be a click
 
-type Controls = { zoom: (factor: number) => void; fit: () => void; goTo: (id: string) => void; load: (file: Blob) => void }
+type Controls = { zoom: (factor: number) => void; fit: () => void; goTo: (id: string) => void; load: (file: Blob) => void; middle: () => { at: Point; metres: number } }
 
 export function MapView({ storage }: { storage: Storage }) {
   const rootRef = useRef<HTMLElement>(null)
@@ -42,6 +43,45 @@ export function MapView({ storage }: { storage: Storage }) {
   const { problems } = useSyncExternalStore(checker.subscribe, checker.getSnapshot)
   const [picture] = useState(() => createPicture((blob) => createImageBitmap(blob), storage.savePicture))
   const [saved, setSaved] = useState(storage.start ? 'Saved' : 'Autosave is on')
+
+  // -- 3D view --
+
+  const [view, setView] = useState<{ Shown: typeof View3d; start: Start }>()
+  const [note, setNote] = useState('')
+  const button3dRef = useRef<HTMLButtonElement>(null)
+  const loading3d = useRef(false)
+  // For the listeners of the flat map: they must not act under the 3D view
+  const covered = useRef(false)
+  // Only for the keyboard: after a mouse press no button has the focus, so Space moves the map
+  const returnFocus = useRef(false)
+
+  const open3d = async () => {
+    if (loading3d.current) return
+    loading3d.current = true
+    setNote('')
+    const loaded = await import('./View3d.tsx').catch((reason: unknown) => void console.warn(reason))
+    loading3d.current = false
+    if (!loaded) return setNote('The 3D view could not be loaded')
+    const middle = controls.current?.middle()
+    if (!middle) return
+    // A road still being drawn is shown
+    editor.finish()
+    const { map, selection } = editor.getSnapshot()
+    covered.current = true
+    returnFocus.current = document.activeElement === button3dRef.current
+    setView({ Shown: loaded.View3d, start: { map, road: selection?.road, ...middle } })
+  }
+  const close3d = (text = '') => {
+    covered.current = false
+    setView(undefined)
+    setNote(text)
+  }
+  // After the render: a hidden button cannot take the focus
+  useEffect(() => {
+    if (view || !returnFocus.current) return
+    returnFocus.current = false
+    button3dRef.current?.focus()
+  }, [view])
 
   useEffect(() => checker.start(), [checker])
   useEffect(() => {
@@ -125,10 +165,12 @@ export function MapView({ storage }: { storage: Storage }) {
       const [maxX, maxZ] = screenToWorld(camera, width, height)
       void picture.load(file, { minX, maxX, minZ, maxZ })
     }
-    controls.current = { zoom: (factor) => show(zoomAt(camera, width / 2, height / 2, factor)), fit, goTo, load }
+    const middle = () => ({ at: screenToWorld(camera, width / 2, height / 2), metres: height / camera.zoom })
+    controls.current = { zoom: (factor) => show(zoomAt(camera, width / 2, height / 2, factor)), fit, goTo, load, middle }
     // The angle of the mouse around the middle of the picture, on screen
     const angleTo = ({ x, z }: Place, at: { x: number; y: number }) => Math.atan2(at.y - camera.panY - z * camera.zoom, at.x - camera.panX - x * camera.zoom)
     const onPaste = (event: ClipboardEvent) => {
+      if (covered.current) return
       const file = event.clipboardData?.files[0]
       if (!file) return
       event.preventDefault()
@@ -288,6 +330,7 @@ export function MapView({ storage }: { storage: Storage }) {
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (covered.current) return
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
       const key = event.key.toLowerCase()
       if (event.metaKey || event.ctrlKey) {
@@ -358,23 +401,29 @@ export function MapView({ storage }: { storage: Storage }) {
   }, [editor, checker, picture])
 
   return (
-    <main ref={rootRef}>
-      <canvas ref={canvasRef} aria-label='Map, top view. The garage is locked.' />
-      <Panel editor={editor}>
-        <Files editor={editor} find={find} show={checker.show} saved={saved} off={storage.off} notice={storage.notice} />
-        <PictureFields editor={editor} picture={picture} load={(file) => controls.current?.load(file)} />
-      </Panel>
-      <nav aria-label='Zoom' onMouseDown={keepFocus}>
-        <button type='button' aria-label='Zoom in' onClick={() => controls.current?.zoom(1.5)}>+</button>
-        <button type='button' aria-label='Zoom out' onClick={() => controls.current?.zoom(1 / 1.5)}>−</button>
-        <button type='button' onClick={() => controls.current?.fit()}>Fit to garage</button>
-      </nav>
-      <Problems problems={problems} pick={(id) => controls.current?.goTo(id)} />
-      <div className='scale'>
-        <span ref={lengthRef} />
-        <div ref={barRef} />
-      </div>
-      <div className='position' ref={positionRef} />
-    </main>
+    <>
+      <main ref={rootRef} hidden={view !== undefined}>
+        <canvas ref={canvasRef} aria-label='Map, top view. The garage is locked.' />
+        <Panel editor={editor}>
+          <Files editor={editor} find={find} show={checker.show} saved={saved} off={storage.off} notice={storage.notice} />
+          <PictureFields editor={editor} picture={picture} load={(file) => controls.current?.load(file)} />
+        </Panel>
+        <nav aria-label='Zoom' onMouseDown={keepFocus}>
+          <button type='button' aria-label='Zoom in' onClick={() => controls.current?.zoom(1.5)}>+</button>
+          <button type='button' aria-label='Zoom out' onClick={() => controls.current?.zoom(1 / 1.5)}>−</button>
+          {/* "Back to map" of the 3D view lies over these two: the second click of a double click does nothing */}
+          <button type='button' onClick={(event) => { if (event.detail <= 1) controls.current?.fit() }}>Fit to garage</button>
+          <button type='button' ref={button3dRef} onClick={(event) => { if (event.detail <= 1) void open3d() }}>3D</button>
+        </nav>
+        <p role='status' className='note'>{note}</p>
+        <Problems problems={problems} pick={(id) => controls.current?.goTo(id)} />
+        <div className='scale'>
+          <span ref={lengthRef} />
+          <div ref={barRef} />
+        </div>
+        <div className='position' ref={positionRef} />
+      </main>
+      {view && <view.Shown start={view.start} find={find} close={close3d} />}
+    </>
   )
 }

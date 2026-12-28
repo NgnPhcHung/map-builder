@@ -6,6 +6,7 @@ import type { Bridge } from '../src/bridges.ts'
 import { lineOf } from '../src/curve.ts'
 import type { RoadPoint } from '../src/curve.ts'
 import type { Road } from '../src/map-file.ts'
+import { rampHeight } from '../src/road-shape.ts'
 
 const shared: { tolerance: number; heightTolerance: number; cases: { name: string; roads: Road[]; bridges: Bridge[]; length: number; heights: { at: number; height: number }[] }[] } =
   JSON.parse(readFileSync(new URL('bridge-heights.json', import.meta.url), 'utf8'))
@@ -21,24 +22,13 @@ const refused = (roads: Road[], id: string, message: RegExp) => {
   assert.match(warnings[0].message, message)
 }
 
-/** The height formula of the README. */
-function heightAt(at: number, { from, to, ramp, height }: Bridge): number {
-  const d = Math.min(at - (from - ramp), to + ramp - at) // metres from the nearer foot
-  if (d <= 0) return 0
-  if (d >= ramp) return height
-  const g = height / (ramp - ROUND)
-  if (d <= ROUND) return (g * d ** 2) / (2 * ROUND)
-  if (d <= ramp - ROUND) return g * (d - ROUND / 2)
-  return height - (g * (ramp - d) ** 2) / (2 * ROUND)
-}
-
 test('the shared cases: bridges, lengths and heights', () => {
   for (const { name, roads, bridges, length, heights } of shared.cases) {
     assert.deepEqual(bridgesOf(roads), { bridges, warnings: [] }, name)
     const { samples } = lineOf(roads.find(({ id }) => id === bridges[0].road)!.points)
     const measured = samples.slice(1).reduce((sum, [x, z], i) => sum + Math.hypot(x - samples[i][0], z - samples[i][1]), 0)
     assert.ok(Math.abs(measured - length) <= shared.tolerance, `${name}: length ${measured}`)
-    for (const { at, height } of heights) assert.ok(Math.abs(heightAt(at, bridges[0]) - height) <= shared.heightTolerance, `${name} at ${at}: ${heightAt(at, bridges[0])}`)
+    for (const { at, height } of heights) assert.ok(Math.abs(rampHeight(at, bridges[0]) - height) <= shared.heightTolerance, `${name} at ${at}: ${rampHeight(at, bridges[0])}`)
   }
 })
 
@@ -48,7 +38,7 @@ test('no ramp is steeper than 8 % at any place, and both ramps are on the road',
       const { from, to, ramp, height } = bridge
       assert.ok(height / (ramp - ROUND) <= SLOPE + 1e-9)
       assert.ok(from - ramp >= 0 && to + ramp <= length)
-      for (let at = from - ramp; at < to + ramp; at += 0.1) assert.ok(Math.abs(heightAt(at + 0.1, bridge) - heightAt(at, bridge)) / 0.1 <= height / (ramp - ROUND) + 1e-9, `at ${at}`)
+      for (let at = from - ramp; at < to + ramp; at += 0.1) assert.ok(Math.abs(rampHeight(at + 0.1, bridge) - rampHeight(at, bridge)) / 0.1 <= height / (ramp - ROUND) + 1e-9, `at ${at}`)
     }
   }
 })

@@ -1,6 +1,6 @@
 # Map Builder
 
-Status on 2026-12-27: Big Boss approved the map format and the collision way, see "Decided by Big Boss". Big Boss chose canvas for the editor. The build plan is approved, see "Build plan of the editor". Tasks 1 to 8 are built and tested, the game does not read a map file yet.
+Status on 2026-12-28: Big Boss approved the map format and the collision way, see "Decided by Big Boss". Big Boss chose canvas for the editor. All 14 tasks of the "Build plan of the editor" are built and tested. The game does not read a map file yet.
 
 An app that turns a screenshot or a hand drawing into a map file. The game Ride Roam (folder `../buildrideroam`; Three.js, Vite, TypeScript) reads that file and builds the map with 3D assets that Big Boss provides later.
 
@@ -155,7 +155,29 @@ Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The deta
 - Problems: errors are shown live and block Save. A tight bend is only a warning: this is not built, because the smallest bend radius is still an open question.
 - Autosave in the browser.
 - Two parts come from Big Boss's project dotto (https://github.com/NgnPhcHung/dotto): the camera (`camera.ts`, without the pixel rounding and fixed zoom steps) and the autosave (`indexeddb-store.adapter.ts`). The editor state lives outside React, as in dotto. Each undo step keeps the whole map.
-- Not in the first version: "Find road", 3D preview, online saving.
+- Not in the first version: "Find road", online saving.
+
+### 3D view (approved by Big Boss, 2026-12-28)
+
+The button "3D" shows the map with the real models. It is only for looking: nothing in the map can change there. A map with errors opens too, to find the mistake.
+
+- Free view: drag turns, right button drag moves, wheel zooms. It opens above the place that the flat map showed, but never nearer than 50 m.
+- "Ride" goes along the selected road; without one, along the road nearest to the garage exit. The eye is 1.5 m above the road, 60 km/h, on the right side. "Stop" stands still, drag turns the head, the slider jumps to a place, "From above" goes back to the free view at that place. On a hill or a bridge the free view then stays at that height or above it, until "From above" is pressed at a lower place or the 3D view is opened again.
+- "Back to map" or Escape closes it. If the browser has no WebGL or a model file is missing, a note says so and the flat map stays.
+- An unknown name in the map is a red box of 1 m.
+- Different from the game, or not decided there yet: a hole is a dark patch, a raised road has plain sides down to the ground, a bridge has no pillars or rails, a gate is a plain frame 5 m high, the land is flat at height 0, the garage and house stand 5 mm higher, and the seed of rocks and grass changes nothing.
+- Grass: full shape up to 45 m from the camera, simple shape up to 200 m, then only the colour of the ground. Single plates have no simple shape: they keep the full one up to 200 m. Known limits: a third road at a junction cuts no blades, a very narrow bend keeps a few blades on its inner tip, a few blades can stand on the last 3 m of a road, and grass is also cut under a bridge.
+- Files: `src/View3d.tsx` (camera and buttons, loaded only when "3D" is pressed), `src/scene.ts` and `src/scene-grass.ts` (map to Three.js scene), `src/models.ts` (reads the model files), `src/road-shape.ts` (heights and shape of a road, without Three.js).
+
+The models and the tree code are copies. When `modeling` or the game changes them, copy them again from this folder and run `npm test`:
+
+```sh
+cp ../3d-research/{nature/nature,grass/grass,wall/wall,road/road,house/house,garage/garage}.glb public/models/
+cp ../buildrideroam/public/kit.glb public/models/
+```
+
+- Not `../3d-research/map/kit.glb`: that is another version.
+- `src/plant.ts` is `../buildrideroam/src/plant.ts` with two changes to keep: `recipeNames` with its helper `recipesOf`, and `randomOf` from the game's `layout.ts` inside the file instead of an import.
 
 First sketch and data flow:
 
@@ -233,6 +255,7 @@ Vite, TypeScript, React for the panels, one Canvas 2D without a canvas library, 
 11. Done: grass squares.
 12. Done: road types `sand` and `wet`.
 13. Done: warnings for a road at the garage that is not at height 0, and for a sharp hill top.
+14. Done: 3D view.
 
 ## Build order of the whole project (proposal)
 

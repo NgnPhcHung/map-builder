@@ -219,6 +219,19 @@ export function roadUnder<T extends { half: number; line: RoadLine }>(at: Point,
 /** Whether a circle touches the keep-free zone or the house. */
 export const touchesGarage = (at: Point, radius: number): boolean => distanceToBox(at, KEEP_FREE) <= radius || distanceToBox(at, HOUSE) <= radius
 
+/** The road whose edge is nearest to the garage exit, and the sample there. */
+export function roadAtGarage<T extends { half: number; line: RoadLine }>(roads: readonly T[]): { road: T; sample: number } | undefined {
+  const exitX = (KEEP_FREE.minX + KEEP_FREE.maxX) / 2
+  let nearest: { road: T; sample: number; gap: number } | undefined
+  for (const road of roads) {
+    for (const [sample, [x, z]] of road.line.samples.entries()) {
+      const gap = Math.hypot(x - exitX, z - KEEP_FREE.minZ) - road.half
+      if (!nearest || gap < nearest.gap) nearest = { road, sample, gap }
+    }
+  }
+  return nearest
+}
+
 /** Checks parsed JSON. Without a map the shape is wrong. */
 export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } {
   const problems: Problem[] = []
@@ -335,15 +348,7 @@ export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } 
     for (const { id, half, line } of roads) {
       if (line.samples.some((b, i) => i > 0 && segmentToBox(line.samples[i - 1], b, HOUSE) <= half)) error('road crosses the house', id)
     }
-    // The road nearest to the garage exit, measured to its edge
-    const exitX = (KEEP_FREE.minX + KEEP_FREE.maxX) / 2
-    let nearest: { road: (typeof roads)[number]; sample: number; gap: number } | undefined
-    for (const road of roads) {
-      for (const [sample, [x, z]] of road.line.samples.entries()) {
-        const gap = Math.hypot(x - exitX, z - KEEP_FREE.minZ) - road.half
-        if (!nearest || gap < nearest.gap) nearest = { road, sample, gap }
-      }
-    }
+    const nearest = roadAtGarage(roads)
     if (nearest) {
       const { road, sample } = nearest
       const height = heightAt(road.points, alongOf(road.line.samples)[sample])
