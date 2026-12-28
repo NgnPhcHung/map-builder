@@ -181,3 +181,19 @@ test('a road of one point has no lines and nothing throws', () => {
   isCircle(marks[1], [0, 0], 0.5, 0.05)
   isCircle(marks[2], [30, 40], 0.5, 0.05)
 })
+
+test('while a road gets longer, the lines are the whole road with its new curve', () => {
+  const editor = createEditor(mapOf({ roads: [road('a', [[-40, 0], [0, 0, 6]], { width: 8 })] }))
+  editor.select('a')
+  editor.extend('end')
+  assert.deepEqual(mouseLines(editor.getSnapshot(), undefined), [])
+  const lines = mouseLines(editor.getSnapshot(), [40, 20])
+  assert.equal(lines.length, 2)
+  for (const line of lines) {
+    const [first] = line, last = line[line.length - 1]
+    assert.ok(Math.hypot(first[0] + 40, first[2]) <= 4.01)
+    assert.ok(Math.hypot(last[0] - 40, last[2] - 20) <= 4.01)
+    // The new point takes the height of the end that the road goes on from
+    near(last[1], 6, 0.1)
+  }
+})

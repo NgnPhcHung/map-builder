@@ -5,8 +5,10 @@ import { lineOf, partOf } from './curve.ts'
 import type { Box, Point, RoadPoint } from './curve.ts'
 import { drawGrass } from './draw-grass.ts'
 import { drawErrors, drawItems, drawWalls } from './draw-items.ts'
-import { WIDTHS, isPaintTool, isRoadTool } from './editor.ts'
+import { WIDTHS, extendedRoad, isPaintTool, isRoadTool } from './editor.ts'
 import type { EditorState, Surface } from './editor.ts'
+import { GRIP } from './handles.ts'
+import type { Handle } from './handles.ts'
 import type { Found } from './items.ts'
 import { HOUSE, KEEP_FREE, PLAYER_START } from './map-file.ts'
 import type { MapFile, Wall } from './map-file.ts'
@@ -22,8 +24,28 @@ export function drawGhost(ctx: CanvasRenderingContext2D, cam: Camera, width: num
   drawItems(ctx, cam, width, height, alone, undefined, sheet, { objects: map.objects.length, gates: map.gates.length })
 }
 
+/** The round handle of the turn, or the (+) at an end of a road. */
+function drawHandle(ctx: CanvasRenderingContext2D, [x, y]: Point, kind: Handle['kind']) {
+  ctx.beginPath()
+  ctx.arc(x, y, GRIP, 0, 2 * Math.PI)
+  ctx.fillStyle = kind === 'turn' ? '#fff' : '#1565c0'
+  ctx.fill()
+  ctx.strokeStyle = kind === 'turn' ? '#1565c0' : '#fff'
+  ctx.lineWidth = 2
+  ctx.stroke()
+  ctx.beginPath()
+  if (kind === 'turn') ctx.arc(x, y, 4, 0, 1.5 * Math.PI)
+  else {
+    ctx.moveTo(x - 5, y)
+    ctx.lineTo(x + 5, y)
+    ctx.moveTo(x, y - 5)
+    ctx.lineTo(x, y + 5)
+  }
+  ctx.stroke()
+}
+
 /** Sizes are CSS pixels: the caller has already scaled the context for the screen density. */
-export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, state: EditorState, mouse?: Point, errors: ReadonlySet<string> = new Set(), picture?: PictureState<ImageBitmap>, bridges: readonly Bridge[] = [], sheet?: CanvasImageSource) {
+export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, state: EditorState, mouse?: Point, errors: ReadonlySet<string> = new Set(), picture?: PictureState<ImageBitmap>, bridges: readonly Bridge[] = [], sheet?: CanvasImageSource, handles: readonly Handle[] = []) {
   ctx.fillStyle = '#f4f2ec'
   ctx.fillRect(0, 0, width, height)
 
@@ -92,7 +114,14 @@ export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, 
       ctx.setLineDash([])
     }
   }
-  for (const item of state.map.roads) road(lineOf(item.points).samples, item.surface, item.width, item === selected, errors.has(item.id))
+  // The road being drawn, with its curve to the mouse
+  const drawn = [...state.draft]
+  const end = drawn.at(-1)
+  if (end && mouse && Math.hypot(mouse[0] - end[0], mouse[1] - end[1]) * cam.zoom > 1) drawn.push(mouse)
+  const { extending } = state
+  const longer = state.map.roads.find(({ id }) => id === extending?.road)
+  // A road that gets longer is drawn whole, in its place in the list, with its new curve
+  for (const item of state.map.roads) road(lineOf(extending && item === longer ? extendedRoad(item, extending.end, drawn.slice(1)).points : item.points).samples, item.surface, item.width, item === selected, errors.has(item.id))
 
   // Raised parts after all roads, so they are over all of them. A bridge can be older than the map.
   for (const { road: id, from, to, ramp } of bridges) {
@@ -103,11 +132,7 @@ export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, 
     raised(from, to, '#141518') // over it the flat top: a dark edge
   }
 
-  // The road being drawn, with its curve to the mouse
-  const drawn = [...state.draft]
-  const end = drawn.at(-1)
-  if (end && mouse && Math.hypot(mouse[0] - end[0], mouse[1] - end[1]) * cam.zoom > 1) drawn.push(mouse)
-  if (isRoadTool(state.tool) && drawn.length >= 2) road(lineOf(drawn).samples, state.tool, WIDTHS[state.tool], false)
+  if (!longer && isRoadTool(state.tool) && drawn.length >= 2) road(lineOf(drawn).samples, state.tool, WIDTHS[state.tool], false)
 
   const box = ({ minX, maxX, minZ, maxZ }: Box, fill: string, stroke: string, label: string) => {
     const [x, y] = worldToScreen(cam, [minX, minZ])
@@ -162,15 +187,18 @@ export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, 
     ctx.stroke()
   }
 
+  // Under the points of the road: a press takes a point first
+  for (const { at, kind } of handles) drawHandle(ctx, worldToScreen(cam, at), kind)
+
   // Points last, so the garage never hides them
-  const handles: readonly RoadPoint[] = state.draft.length ? state.draft : (selected?.points ?? [])
+  const points: readonly RoadPoint[] = state.draft.length ? state.draft : (selected?.points ?? [])
   // For the heights beside the handles
   ctx.save()
   ctx.font = 'bold 12px system-ui, sans-serif'
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   ctx.lineJoin = 'round'
-  handles.forEach(([wx, wz, height], i) => {
+  points.forEach(([wx, wz, height], i) => {
     const [x, y] = worldToScreen(cam, [wx, wz])
     ctx.beginPath()
     ctx.arc(x, y, 5, 0, 2 * Math.PI)

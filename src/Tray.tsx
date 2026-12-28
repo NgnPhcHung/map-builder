@@ -188,7 +188,7 @@ export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray
     setTray({ folded: false, screenshot: tab === 'screenshot' })
   }
 
-  // The hint of a selected road or thing stays with its fields, in the panel
+  // The hint of a selected road or thing stays with its fields, in the bar above the tray
   const hint = (randomOn && RANDOM_HINTS[tool]) || HINTS[tool]
   const { modes, cards, fields } = CONTENT[open]?.(editor, state) ?? {}
 

@@ -7,6 +7,7 @@ import type { Point } from './curve.ts'
 import { draw, drawGhost } from './draw.ts'
 import { createEditor, inside, isPaintTool } from './editor.ts'
 import { Files } from './Files.tsx'
+import { handleAt, handlesOf, turnTo } from './handles.ts'
 import { findItem } from './items.ts'
 import { createPicture } from './picture-store.ts'
 import { PictureFields } from './PictureFields.tsx'
@@ -15,6 +16,7 @@ import { TOP } from './pictures.ts'
 import { Panel, keepFocus } from './Panel.tsx'
 import { boxOf, createChecker } from './problems.ts'
 import { Problems } from './Problems.tsx'
+import { SelectionBar } from './SelectionBar.tsx'
 import type { Storage } from './store.ts'
 import { Tray } from './Tray.tsx'
 import type { TrayState } from './Tray.tsx'
@@ -116,7 +118,7 @@ export function MapView({ storage }: { storage: Storage }) {
     let frame = 0
     let mouse: { x: number; y: number } | undefined
     // x and y: where the pointer was; a point drag has not moved until it passes SLOP
-    let drag: { id: number; x: number; y: number; point?: { from: Point; moved: boolean }; stroke?: boolean; picture?: { from: Place; angle?: number }; mark?: { moved: boolean } } | undefined
+    let drag: { id: number; x: number; y: number; point?: { from: Point; moved: boolean }; stroke?: boolean; turn?: { center: Point; moved: boolean }; picture?: { from: Place; angle?: number }; mark?: { moved: boolean } } | undefined
     let space = false
     let sheet: ImageBitmap | undefined
     let pointed = false // by a mouse: a finger or a pen has no picture that follows it
@@ -130,7 +132,10 @@ export function MapView({ storage }: { storage: Storage }) {
       const dpr = window.devicePixelRatio
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const { errors, bridges } = checker.getSnapshot()
-      draw(ctx, camera, width, height, editor.getSnapshot(), mouse && inside(screenToWorld(camera, mouse.x, mouse.y)), errors, picture.getSnapshot(), bridges, sheet)
+      const state = editor.getSnapshot()
+      // No handle while another thing is dragged
+      const handles = editor.isDragging() && !drag?.turn ? [] : handlesOf(state, bridges, () => 1 / camera.zoom)
+      draw(ctx, camera, width, height, state, mouse && inside(screenToWorld(camera, mouse.x, mouse.y)), errors, picture.getSnapshot(), bridges, sheet, handles)
       const metres = gridStep(camera.zoom, 80)
       if (barRef.current) barRef.current.style.width = `${metres * camera.zoom}px`
       if (lengthRef.current) lengthRef.current.textContent = `${metres} m`
@@ -335,7 +340,15 @@ export function MapView({ storage }: { storage: Storage }) {
         return showCursor()
       }
       if (event.button === 0 && !space) {
-        const hit = editor.press(screenToWorld(camera, mouse.x, mouse.y), HIT / camera.zoom, event.timeStamp, event.altKey)
+        const at = screenToWorld(camera, mouse.x, mouse.y)
+        const handle = handleAt(editor.getSnapshot(), checker.getSnapshot().bridges, at, 1 / camera.zoom)
+        if (handle?.kind === 'turn') {
+          canvas.setPointerCapture(event.pointerId)
+          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, turn: { center: [handle.found.value.x, handle.found.value.z], moved: false } }
+          return showCursor()
+        }
+        if (handle) return editor.extend(handle.kind, { at, time: event.timeStamp })
+        const hit = editor.press(at, HIT / camera.zoom, event.timeStamp, event.altKey)
         const { map, selection } = editor.getSnapshot()
         if (hit === 'done') return
         if (hit === 'stroke') {
@@ -375,6 +388,11 @@ export function MapView({ storage }: { storage: Storage }) {
       if (drag.mark) {
         drag.mark.moved ||= Math.hypot(dx, dy) > SLOP
         if (!drag.mark.moved) return showPosition()
+      }
+      if (drag.turn) {
+        drag.turn.moved ||= Math.hypot(dx, dy) > SLOP
+        if (drag.turn.moved) editor.dragTurn(turnTo(drag.turn.center, screenToWorld(camera, mouse.x, mouse.y), event.shiftKey))
+        return showPosition()
       }
       if (drag.point) {
         drag.point.moved ||= Math.hypot(dx, dy) > SLOP
@@ -509,6 +527,7 @@ export function MapView({ storage }: { storage: Storage }) {
         </div>
         <div className='position' ref={positionRef} />
       </div>
+      <SelectionBar editor={editor} copy={() => editor.copy(checker.getSnapshot().bridges)} />
       <Tray editor={editor} tray={tray} setTray={setTray}>
         {!view && <PictureFields editor={editor} picture={picture} load={(file) => flat.current?.load(file)} />}
       </Tray>

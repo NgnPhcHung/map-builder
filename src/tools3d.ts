@@ -6,6 +6,7 @@ import type { Bridge } from './bridges.ts'
 import type { Point } from './curve.ts'
 import { isPlaceTool } from './editor.ts'
 import type { Editor } from './editor.ts'
+import { turnTo } from './handles.ts'
 import { heightOf } from './heights.ts'
 import { findItem } from './items.ts'
 import type { Found } from './items.ts'
@@ -18,7 +19,7 @@ import type { ViewControls } from './view.ts'
 
 const BESIDE = [[-5, 0], [5, 0], [0, -5], [0, 5]] // pixels: where Select looks too, for thin things
 
-type Press = { id: number; move?: (x: number, y: number) => void } // move: of the thing or the stroke that is held
+type Press = { id: number; turn?: boolean; move?: (x: number, y: number, shift: boolean) => void } // move: of the thing or the stroke that is held. turn: it is held by its handle
 type Parts = {
   canvas: HTMLCanvasElement
   camera: PerspectiveCamera
@@ -30,8 +31,8 @@ type Parts = {
   moved: (mouse: Point | undefined) => void // the place of the mouse on the ground
 }
 
-/** `atMouse`: what a click where the mouse stands would add, for the picture that hangs there. */
-export function createTools({ canvas, camera, orbit, editor, marks, seen, bridges, moved }: Parts): Pick<ViewControls, 'isPressed' | 'space'> & { atMouse: () => Found | undefined; release: () => void; dispose: () => void } {
+/** `atMouse`: what a click where the mouse stands would add, for the picture that hangs there. `isTurning`: the handle of the turn is held. */
+export function createTools({ canvas, camera, orbit, editor, marks, seen, bridges, moved }: Parts): Pick<ViewControls, 'isPressed' | 'space'> & { atMouse: () => Found | undefined; isTurning: () => boolean; release: () => void; dispose: () => void } {
   const raycaster = new Raycaster()
   let press: Press | undefined
   let pointer: [number, number] | undefined // where the mouse is, in pixels of the canvas
@@ -49,7 +50,12 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     raycaster.setFromCamera(new Vector2((x / canvas.clientWidth) * 2 - 1, 1 - (y / canvas.clientHeight) * 2), camera)
     return raycaster
   }
-  const ground = (x: number, y: number) => onLevel(rayAt(x, y).ray, 0)
+  /** The height of the points that are added now: that of the end, while a road gets longer. */
+  const level = () => {
+    const { extending, draft } = editor.getSnapshot()
+    return extending ? heightOf(draft[0]) : 0
+  }
+  const ground = (x: number, y: number) => onLevel(rayAt(x, y).ray, level())
   const screenOf = ([x, z]: Point, y: number) => {
     const on = new Vector3(x, y, z).project(camera)
     return [((on.x + 1) / 2) * canvas.clientWidth, ((1 - on.y) / 2) * canvas.clientHeight]
@@ -72,11 +78,11 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
   // -- Drags, from the press at x, y --
 
   /** Nothing moves until the mouse has gone SLOP pixels. */
-  const afterSlop = (x: number, y: number, move: (x: number, y: number) => void) => {
+  const afterSlop = (x: number, y: number, move: (x: number, y: number, shift: boolean) => void) => {
     let gone = false
-    return (toX: number, toY: number) => {
+    return (toX: number, toY: number, shift: boolean) => {
       gone ||= Math.hypot(toX - x, toY - y) > SLOP
-      if (gone) move(toX, toY)
+      if (gone) move(toX, toY, shift)
     }
   }
   /** The selected point or thing moves on the level of its foot. `anchor`: a place on that level, which keeps its distance in pixels to the mouse. */
@@ -104,12 +110,30 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     })
   }
 
+  /** The handle of the turn: the thing turns to the mouse, on the level of its foot. */
+  const spin = (x: number, y: number, center: Point, foot: number) => afterSlop(x, y, (toX, toY, shift) => {
+    const to = onLevel(rayAt(toX, toY).ray, foot)
+    if (to) editor.dragTurn(turnTo(center, to, shift))
+  })
+
   // -- The press. Nothing as its answer: the camera gets it --
 
   const select = (x: number, y: number, { pointerId: id, timeStamp, altKey }: PointerEvent): Press | undefined => {
     const { map, selection } = editor.getSnapshot()
     const mark = marks.at(x, y, camera, canvas.clientWidth, canvas.clientHeight)
     const road = map.roads.find((item) => item.id === selection?.road)
+    if (typeof mark === 'object' && 'handle' in mark) {
+      const { handle } = mark
+      if (handle.kind !== 'turn') {
+        // On the level of that end: the next click is asked for there
+        const end = road?.points.at(handle.kind === 'start' ? 0 : -1)
+        const at = end && onLevel(rayAt(x, y).ray, heightOf(end))
+        editor.extend(handle.kind, at && { at, time: timeStamp })
+        return { id }
+      }
+      const { x: atX, z: atZ } = handle.found.value
+      return { id, turn: true, move: spin(x, y, [atX, atZ], handle.level) }
+    }
     const index = mark === 'arrow' ? selection?.point : mark?.point
     const point = index === undefined ? undefined : road?.points[index]
     if (road && point) {
@@ -144,7 +168,7 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     // The Hole tool also needs the road that is seen there: no other road may get the hole
     const road = found?.kind === 'hole' ? roadOfHole(found.value, map.roads, bridges())?.id : hit?.selection.road
     const seenRoad = road === undefined ? null : { road }
-    return { where, tolerance: reach(where, onRoad?.y), seen: tool === 'hole' ? seenRoad : undefined, bridges: bridges() }
+    return { where, tolerance: reach(where, onRoad?.y ?? level()), seen: tool === 'hole' ? seenRoad : undefined, bridges: bridges() }
   }
 
   /** A tool that places or paints. */
@@ -193,7 +217,7 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
   const onMove = (event: PointerEvent) => {
     pointer = local(event)
     watch(event)
-    if (press?.id === event.pointerId) press.move?.(...pointer)
+    if (press?.id === event.pointerId) press.move?.(...pointer, event.shiftKey)
     tell()
   }
   const onLeave = () => {
@@ -229,6 +253,7 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
       tell()
     },
     atMouse,
+    isTurning: () => press?.turn === true,
     release,
     dispose: () => {
       listeners.abort()

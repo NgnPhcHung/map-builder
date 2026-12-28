@@ -40,7 +40,7 @@ const BEHIND = 25 // metres from the place on the road to the camera of "From ab
 const ABOVE = 15
 
 const read = async (file: ModelFile): Promise<ArrayBuffer> => {
-  const response = await fetch(`/models/${file}`)
+  const response = await fetch(`models/${file}`)
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${file}`)
   return response.arrayBuffer()
 }
@@ -225,7 +225,7 @@ export function View3d({ editor, checker, start, controls, ride, showPlace, fail
       if (marks) {
         marks.root.visible = !rider?.isOnRoad()
         const { errors, bridges } = checker.getSnapshot()
-        if (marks.root.visible) marks.update(editor.getSnapshot(), errors, bridges, mouse, editor.isDragging())
+        if (marks.root.visible) marks.update(editor.getSnapshot(), errors, bridges, mouse, editor.isDragging(), tools?.isTurning())
       }
       render()
       if (now?.riding) repaint()

@@ -15,8 +15,8 @@ import type { Found } from './items.ts'
 import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
-import { heightBeside, roadOfHole } from './road-shape.ts'
-import { nextStraight, otherSide, withKind } from './walls.ts'
+import { heightBeside, lengthOf, nearestOn, pointAt, roadOfHole } from './road-shape.ts'
+import { areaOf, nextStraight, otherSide, placesOf, withKind } from './walls.ts'
 
 export type Surface = Road['surface']
 export type Tool = 'select' | Surface | 'object' | 'brush' | 'grass' | 'hole' | 'gate' | 'wall' | 'scale' | 'picture' // the last two are for the screenshot
@@ -35,7 +35,8 @@ export type EditorState = {
   readonly painting: Brush // what the next stroke uses: the brush, or the rolled one
   readonly grassBrush: GrassBrush // the Grass tool: what is set
   readonly grassPainting: GrassBrush // what its next stroke uses: the set one, or the rolled one
-  readonly draft: readonly Point[] // the road being drawn, not in the map yet
+  readonly draft: readonly RoadPoint[] // the road being drawn, not in the map yet
+  readonly extending?: { road: string; end: 'start' | 'end' } // the draft goes on from that end; its first point is that end
   readonly notice: string // why the last action was refused
   readonly canUndo: boolean
   readonly canRedo: boolean
@@ -45,6 +46,9 @@ export type Editor = ReturnType<typeof createEditor>
 export const WIDTHS: Record<Surface, number> = { asphalt: 10.6, dirt: 4, sand: 4, wet: 4 } // all but asphalt are estimates
 export const MAX_STEPS = 200
 const DOUBLE_MS = 400
+const COPY_GAP = 0.5 // metres between a thing and its copy
+const HOLE_COPY_REACH = 20 // metres along its road
+const NO_COPY = 'No room for a copy'
 
 const clamp = (value: number) => Math.min(LIMITS.coordinate, Math.max(-LIMITS.coordinate, value))
 export const isRoadTool = (tool: Tool): tool is Surface => SURFACES.some((surface) => surface === tool)
@@ -52,6 +56,8 @@ export const isPaintTool = (tool: Tool) => tool === 'brush' || tool === 'grass' 
 export const isPlaceTool = (tool: Tool) => tool === 'object' || tool === 'hole' || tool === 'gate' || tool === 'wall' // one click places
 export const isCardTool = (tool: Tool) => tool !== 'select' && tool !== 'scale' && tool !== 'picture' // a card of the tray is taken
 export const inside = ([x, z]: Point): Point => [clamp(x), clamp(z)]
+/** A saved map with a thing outside this cannot be opened again. */
+const within = ({ x, z }: { x: number; z: number }) => Math.max(Math.abs(x), Math.abs(z)) <= LIMITS.coordinate
 
 const same = (a: RoadPoint, b: RoadPoint) => a[0] === b[0] && a[1] === b[1]
 const distance = (a: RoadPoint, b: RoadPoint) => Math.hypot(a[0] - b[0], a[1] - b[1])
@@ -117,6 +123,13 @@ function tooMuch(roads: readonly { points: readonly RoadPoint[] }[]): string | u
   if (length > LIMITS.length) return `Roads can be ${LIMITS.length} m long together`
 }
 
+/** The road with the new points at one end, at the height of that end. */
+export function extendedRoad(road: Road, end: 'start' | 'end', added: readonly RoadPoint[]): Road {
+  const height = heightOf(road.points[end === 'start' ? 0 : road.points.length - 1])
+  const points = added.map(([x, z]) => withHeight([x, z], height))
+  return { ...road, points: end === 'start' ? [...points.reverse(), ...road.points] : [...road.points, ...points] }
+}
+
 export const emptyMap = (): MapFile => ({ version: 1, id: crypto.randomUUID(), gates: [], roads: [], objects: [], walls: [], holes: [] })
 
 /** A map with no grass has no grass field, so it is saved byte for byte as a map from before the grass. */
@@ -140,7 +153,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   }
   let holeKind = 'Road_Pothole'
   let wallKind = 'Wall_Stone'
-  let draft: readonly Point[] = []
+  let draft: readonly RoadPoint[] = []
+  let extending: EditorState['extending']
   const kindsOf = (group: Asset['group']) => GROUPS.find((item) => item.group === group)?.kinds ?? []
   const off = new Set<string>() // kinds taken out of the brush mix
   let brush: Brush = { group: 'tree', kinds: kindsOf('tree'), radius: 8, density: 'normal' }
@@ -164,10 +178,10 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   let past: MapFile[] = []
   let future: MapFile[] = []
   let drag: { before: MapFile; selection: Selection } | undefined
-  let last: { at: Point; time: number } | undefined
+  let last: { at: Point; time: number; plus?: boolean } | undefined
 
   const listeners = new Set<() => void>()
-  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), draft, notice, canUndo: past.length > 0 || draft.length > 0, canRedo: future.length > 0 && !draft.length })
+  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), draft, extending, notice, canUndo: past.length > 0 || draft.length > (extending ? 1 : 0), canRedo: future.length > 0 && !draft.length })
   let state = snapshot()
   const emit = () => {
     state = snapshot()
@@ -256,6 +270,52 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     if ('scale' in next) return { ...map, objects: map.objects.with(index, next) }
     if ('height' in next) return { ...map, gates: map.gates.with(index, next) }
     return { ...map, holes: map.holes.with(index, next) }
+  }
+
+  /** Where a copy of this hole goes: the first place on its road where it fits, forward and then back. */
+  const holeBeside = (hole: Hole, id: string, bridges: readonly Bridge[]): Hole | undefined => {
+    const size = HOLES.get(hole.asset)
+    const road = roadOfHole(hole, map.roads, bridges)
+    const on = road && nearestOn([hole.x, hole.z], lineOf(road.points), road.width)
+    if (!size || !road || !on) return
+    // The copy keeps the distance from the middle line and the turn against the road
+    const across = (hole.z - on.at[1]) * on.along[0] - (hole.x - on.at[0]) * on.along[1]
+    const turnOf = ([x, z]: Point) => Math.atan2(-z, x)
+    for (const way of [1, -1]) {
+      for (let away = size.length + COPY_GAP; away <= HOLE_COPY_REACH; away += 0.5) {
+        const metres = on.metres + way * away
+        if (metres < 0 || metres > lengthOf(road)) break
+        const { at, along } = pointAt(road, metres)
+        const bend = turnOf(along) - turnOf(on.along)
+        const next = { ...hole, id, x: at[0] - along[1] * across, z: at[1] + along[0] * across, turn: hole.turn + Math.atan2(Math.sin(bend), Math.cos(bend)) }
+        const free = map.holes.every((other) => distance([other.x, other.z], [next.x, next.z]) >= (size.length + (HOLES.get(other.asset)?.length ?? 0)) / 2)
+        if (free && within(next) && roadOfHole(next, map.roads, bridges) === road) return next
+      }
+    }
+  }
+
+  /** The list with a copy of this thing in it, or why there is none. */
+  const withCopy = (found: Exclude<Found, { kind: 'gate' }>, id: string, bridges: readonly Bridge[]): Partial<MapFile> | string => {
+    if (found.kind === 'object') {
+      if (map.objects.length >= LIMITS.objects) return `No more than ${LIMITS.objects} objects`
+      const { asset, scale } = found.value
+      const known = ASSETS.get(asset)
+      const offset = 2 * (known?.crown ?? known?.radius ?? 0) * scale + COPY_GAP
+      const beside = [offset, -offset].map((way) => ({ ...found.value, id, x: found.value.x + way })).find(within)
+      return beside ? { objects: [...map.objects, beside] } : NO_COPY
+    }
+    if (found.kind === 'wall') {
+      if (map.walls.length >= LIMITS.walls) return `No more than ${LIMITS.walls} walls`
+      if (map.walls.reduce((sum, { pieces }) => sum + pieces.length, found.value.pieces.length) > LIMITS.allPieces) return `No more than ${LIMITS.allPieces} wall pieces in the map`
+      const { minX, maxX } = areaOf(found.value)
+      const offset = maxX - minX + COPY_GAP
+      // Every piece, not only the start
+      const beside = [offset, -offset].map((way) => ({ ...found.value, id, x: found.value.x + way })).find((wall) => placesOf(wall).every(within))
+      return beside ? { walls: [...map.walls, beside] } : NO_COPY
+    }
+    if (map.holes.length >= LIMITS.holes) return `No more than ${LIMITS.holes} holes`
+    const hole = holeBeside(found.value, id, bridges)
+    return hole ? { holes: [...map.holes, hole] } : `${NO_COPY} on this road`
   }
 
   /** Why one more piece in this wall, or in a new one, is not allowed. */
@@ -413,7 +473,23 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     emit()
   }
 
+  /** Ends the longer road. With `keep` the new points go into it, as one step. */
+  const endExtend = (keep: boolean) => {
+    if (!extending) return
+    const { road: id, end } = extending
+    const road = map.roads.find((item) => item.id === id)
+    if (!keep) notice = ''
+    else if (road && draft.length > 1) change({ roads: map.roads.map((item) => (item === road ? extendedRoad(road, end, draft.slice(1)) : item)) })
+    extending = undefined
+    draft = []
+    tool = 'select'
+    selection = road && { road: id }
+    last = undefined
+    emit()
+  }
+
   const finish = () => {
+    if (extending) return endExtend(true)
     if (!draft.length || !isRoadTool(tool)) return
     if (draft.length >= 2) {
       const id = crypto.randomUUID()
@@ -425,6 +501,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   }
 
   const removeDraftPoint = () => {
+    // The first point of a longer road is the end that it has already
+    if (extending && draft.length === 1) return endExtend(false)
     draft = draft.slice(0, -1)
     notice = ''
     emit()
@@ -433,8 +511,9 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   const addDraftPoint = (at: Point, tolerance: number) => {
     const end = draft.at(-1)
     if (end && distance(end, at) <= tolerance) return
-    const next = [...draft, at]
-    notice = tooMuch([...map.roads, { points: next }]) ?? ''
+    const next: RoadPoint[] = [...draft, extending ? withHeight(at, heightOf(draft[0])) : at]
+    const longer = extending
+    notice = tooMuch(longer ? map.roads.map((road) => (road.id === longer.road ? extendedRoad(road, longer.end, next.slice(1)) : road)) : [...map.roads, { points: next }]) ?? ''
     if (!notice) {
       draft = next
       selection = undefined
@@ -604,6 +683,11 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
         return 'stroke'
       }
       const double = last !== undefined && time - last.time < DOUBLE_MS && distance(at, last.at) <= tolerance
+      // The second click of a double click on a (+) does nothing: else it puts a point just past the end
+      if (double && last?.plus) {
+        last = undefined
+        return 'done'
+      }
       // A placing tool keeps the last click, so a triple click places one thing too
       last = double && (tool === 'select' || isRoadTool(tool)) ? undefined : { at, time }
       if (isRoadTool(tool)) {
@@ -676,6 +760,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
         return emit()
       }
       endDrag()
+      if (extending) return endExtend(false)
       if (draft.length) draft = []
       // The card goes back first, and what is selected stays
       else if (isCardTool(tool)) {
@@ -756,6 +841,47 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       emit()
     },
 
+    /** Turns the selected object, hole, gate or wall while its handle is held: one undo step until `endDrag`. */
+    dragTurn: (turn: number) => {
+      const found = selection?.item === undefined ? undefined : findItem(map, selection.item)
+      if (!found || !selection || !Number.isFinite(turn)) return
+      drag ??= { before: map, selection }
+      const fits = found.kind !== 'hole' || holeFits({ ...found.value, turn })
+      notice = fits ? '' : HOLE_OFF
+      if (fits && turn !== found.value.turn) map = replaced({ ...found.value, turn })
+      emit()
+    },
+
+    /** A second one of the selected object, hole or wall, beside it; the new one is selected. `bridges` as for `press`. */
+    copy: (bridges: readonly Bridge[] = []) => {
+      endDrag()
+      const found = selection?.item === undefined ? undefined : findItem(map, selection.item)
+      if (!found || found.kind === 'gate') return
+      const id = crypto.randomUUID()
+      const next = withCopy(found, id, bridges)
+      if (typeof next === 'string') notice = next
+      else {
+        change(next)
+        selection = { item: id }
+        notice = ''
+      }
+      emit()
+    },
+
+    /** Draws the selected road on from one of its ends. Ends as a new road ends; Escape drops the new points. `click`: the one on a (+). */
+    extend: (end: 'start' | 'end', click?: { at: Point; time: number }) => {
+      endDrag()
+      const road = selectedRoad()
+      if (!road || road.points.length < 2) return
+      extending = { road: road.id, end }
+      draft = [road.points[end === 'start' ? 0 : road.points.length - 1]]
+      tool = road.surface
+      selection = undefined
+      last = click && { at: inside(click.at), time: click.time, plus: true }
+      notice = ''
+      emit()
+    },
+
     /** Changes the selected object, hole, gate or wall: one undo step. A value that is not allowed is refused. */
     setItem: (patch: ItemPatch) => {
       endDrag()
@@ -799,7 +925,12 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
 
     undo: () => {
       endDrag()
-      if (draft.length) return removeDraftPoint()
+      if (extending) {
+        const added = draft.length > 1
+        endExtend(false)
+        // With new points, undo only drops them: the map is the one before
+        if (added) return
+      } else if (draft.length) return removeDraftPoint()
       const previous = past.at(-1)
       if (!previous) return
       past = past.slice(0, -1)

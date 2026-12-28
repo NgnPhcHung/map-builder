@@ -123,3 +123,54 @@ test('the ring of a selected object is at least 10 pixels in radius at every dis
   assert.deepEqual(ring.position.toArray(), [0, 0, 0])
   marks.dispose()
 })
+
+test('the handle of the turn and the (+) of a road are found, and not while another thing is held', () => {
+  const editor = createEditor(mapOf({ roads: [{ id: 'a', surface: 'asphalt', width: 10.6, points: [[-20, 0], [20, 0]] }], objects: [{ ...rock('r', 0), z: 20 }] }))
+  const camera = new PerspectiveCamera(50, 1000 / 800, 1, 2000)
+  camera.position.set(0, 60, 60)
+  camera.lookAt(0, 0, 0)
+  camera.updateMatrixWorld()
+  const marks = createMarks()
+  const show = (held = false, turning = false) => {
+    marks.update(editor.getSnapshot(), new Set(), [], undefined, held, turning)
+    marks.fit(camera, 800)
+  }
+  const grip = (kind: string) => {
+    const found = marks.root.getObjectByName(`marks-${kind}`)
+    assert.ok(found)
+    return found
+  }
+  const under = (kind: string) => {
+    const on = grip(kind).position.clone().project(camera)
+    const found = marks.at(((on.x + 1) / 2) * 1000, ((1 - on.y) / 2) * 800, camera, 1000, 800)
+    return typeof found === 'object' && 'handle' in found ? found.handle.kind : found
+  }
+  const shown = () => ['turn', 'start', 'end'].filter((kind) => grip(kind).visible)
+
+  editor.press([0, 20], 1, 0)
+  editor.endDrag()
+  show()
+  assert.deepEqual(shown(), ['turn'])
+  // In the direction of the turn 0
+  assert.ok(grip('turn').position.x > 0 && grip('turn').position.z === 20)
+  assert.equal(under('turn'), 'turn')
+  // Another thing is held
+  show(true)
+  assert.deepEqual(shown(), [])
+  assert.equal(under('turn'), undefined)
+  show(true, true)
+  assert.deepEqual(shown(), ['turn'])
+
+  editor.press([10, 0], 1, 1000)
+  editor.endDrag()
+  show()
+  assert.deepEqual(shown(), ['start', 'end'])
+  assert.ok(grip('start').position.x < -20 && grip('end').position.x > 20)
+  assert.equal(under('start'), 'start')
+  assert.equal(under('end'), 'end')
+  // A road that gets longer has none
+  editor.extend('end')
+  show()
+  assert.deepEqual(shown(), [])
+  marks.dispose()
+})

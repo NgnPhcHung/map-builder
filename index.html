@@ -21,11 +21,9 @@
       .panel, .panel > div { pointer-events: none; }
       .panel > *, .panel > div > * { pointer-events: auto; }
       .panel > div { flex-wrap: wrap; }
-      .panel > div, .panel fieldset { display: flex; gap: 4px; align-items: center; }
-      .panel fieldset { flex-wrap: wrap; max-width: 420px; }
+      .panel > div { display: flex; gap: 4px; align-items: center; }
       select { font: inherit; height: 32px; }
-      .panel fieldset, .panel p, .panel > div > label { margin: 0; padding: 6px 8px; border: 1px solid #999; background: rgba(255, 255, 255, 0.92); }
-      .panel legend { float: left; padding: 0 4px 0 0; }
+      .panel p, .panel > div > label { margin: 0; padding: 6px 8px; border: 1px solid #999; background: rgba(255, 255, 255, 0.92); }
       .panel p:empty { padding: 0; border: 0; }
       button[aria-pressed="true"] { background: #1565c0; color: #fff; }
       input { width: 64px; font: inherit; user-select: text; }
@@ -54,8 +52,15 @@
       .note { position: absolute; top: 52px; right: 12px; box-sizing: border-box; width: 280px; max-height: 44px; overflow: auto; margin: 0; padding: 4px 8px; border: 1px solid #999; background: rgba(255, 255, 255, 0.92); overflow-wrap: anywhere; }
       .note:empty { padding: 0; border: 0; }
       .note:not(:empty) ~ .problems { top: 104px; max-height: calc(100% - 152px); }
-      main.riding .tray { display: none; }
+      main.riding .tray, main.riding .actions { display: none; }
       .tray { border-top: 1px solid #999; background: #fff; }
+      /* One height with nothing and with anything selected: a press selects and may drag at once, so the map must not move */
+      .actions { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 4px 12px; height: 72px; overflow: auto; padding: 4px 8px; border-top: 1px solid #999; background: #fff; }
+      .actions div, .actions fieldset { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 0; padding: 0; border: 0; }
+      .actions legend { float: left; padding: 0 4px 0 0; }
+      .actions p { margin: 0; }
+      .actions > p { flex: 1 1 200px; min-width: 0; }
+      .actions label { white-space: nowrap; }
       button:focus-visible { outline: 3px solid #e65100; outline-offset: 1px; }
       .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px; }
       .tabs .fold, .tabs .done { margin-left: auto; }

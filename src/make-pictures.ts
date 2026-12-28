@@ -9,7 +9,7 @@ import { plant } from './plant.ts'
 
 type Thing = { name: string; object: Object3D; metres: number; camera: (object: Object3D) => OrthographicCamera }
 
-const models = await loadModels(async (file) => (await fetch(`/models/${file}`)).arrayBuffer())
+const models = await loadModels(async (file) => (await fetch(`models/${file}`)).arrayBuffer())
 
 // The look of scene.ts: the same material and the same two lights
 const look = new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide })
@@ -148,7 +148,7 @@ function leavesOf(sheet: CanvasRenderingContext2D): string {
 
 function show(file: string, sheet: CanvasRenderingContext2D, things: readonly Thing[]) {
   const url = sheet.canvas.toDataURL('image/webp', 0.9)
-  const link = Object.assign(document.createElement('a'), { href: url, download: file.slice(file.lastIndexOf('/') + 1), textContent: `Save public${file}` })
+  const link = Object.assign(document.createElement('a'), { href: url, download: file.slice(file.lastIndexOf('/') + 1), textContent: `Save public/${file}` })
   const image = Object.assign(document.createElement('img'), { src: url, alt: file })
   const table = `{\n${things.map(({ name, metres }) => `  ${name}: ${metres},`).join('\n')}\n}`
   const text = Object.assign(document.createElement('pre'), { textContent: table })

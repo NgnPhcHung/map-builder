@@ -50,7 +50,7 @@ function webpSize(data: Buffer): [number, number] {
 test('both sheets are WebP files of the size of their cells, together below 1.5 MB', async () => {
   let bytes = 0
   for (const [{ file, cell, columns }, count] of [[TOP, assets.length], [CARDS, CARDS.names.length]] as const) {
-    const data = await readFile(new URL(`../public${file}`, import.meta.url))
+    const data = await readFile(new URL(`../public/${file}`, import.meta.url))
     bytes += data.length
     assert.deepEqual(webpSize(data), [columns * cell, Math.ceil(count / columns) * cell], file)
   }

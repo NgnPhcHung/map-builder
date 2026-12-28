@@ -1,5 +1,5 @@
-// The marks of the 3D view, on top of the scene: the lines of mark-lines, a ball on each road point and the arrow of the chosen one.
-import { BufferGeometry, CircleGeometry, Float32BufferAttribute, MathUtils, Mesh, MeshBasicMaterial, Object3D, Vector3 } from 'three'
+// The marks of the 3D view, on top of the scene: the lines of mark-lines, a ball on each road point, the arrow of the chosen one and the handles.
+import { BufferGeometry, CircleGeometry, Float32BufferAttribute, MathUtils, Mesh, MeshBasicMaterial, Object3D, RingGeometry, Vector3 } from 'three'
 import type { PerspectiveCamera } from 'three'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
@@ -7,6 +7,8 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import type { Bridge } from './bridges.ts'
 import type { Point, RoadPoint } from './curve.ts'
 import type { EditorState } from './editor.ts'
+import { GRIP, handlesOf } from './handles.ts'
+import type { Handle } from './handles.ts'
 import { errorLines, mouseLines, ringOf, selectedLines } from './mark-lines.ts'
 import type { Line3 } from './mark-lines.ts'
 import { HIT } from './view.ts'
@@ -22,12 +24,12 @@ const LOOK = { depthTest: false, depthWrite: false, transparent: true }
 
 export type Marks = {
   root: Object3D
-  /** `held`: a thing is dragged or painted now. */
-  update: (state: EditorState, errors: ReadonlySet<string>, bridges: readonly Bridge[], mouse: Point | undefined, held: boolean) => void
-  /** Before each picture: balls and arrow keep their size in pixels. */
+  /** `held`: a thing is dragged or painted now. `turning`: what is held is the handle of the turn. */
+  update: (state: EditorState, errors: ReadonlySet<string>, bridges: readonly Bridge[], mouse: Point | undefined, held: boolean, turning?: boolean) => void
+  /** Before each picture: balls, arrow and handles keep their size in pixels. */
   fit: (camera: PerspectiveCamera, height: number) => void
-  /** What the mouse is on, in pixels of the canvas: a ball, or the arrow of the chosen point. */
-  at: (x: number, y: number, camera: PerspectiveCamera, width: number, height: number) => { point: number } | 'arrow' | undefined
+  /** What the mouse is on, in pixels of the canvas: a ball, the arrow of the chosen point, or a handle. */
+  at: (x: number, y: number, camera: PerspectiveCamera, width: number, height: number) => { point: number } | 'arrow' | { handle: Handle } | undefined
   dispose: () => void
 }
 
@@ -75,7 +77,7 @@ export function createMarks(): Marks {
     edge.scale.setScalar(BALL)
     middle.scale.setScalar(BALL - WIDTH)
     // Each ball whole above the one before it
-    edge.renderOrder = ON_TOP + 2 + 2 * balls.length
+    edge.renderOrder = ON_TOP + 5 + 2 * balls.length
     middle.renderOrder = edge.renderOrder + 1
     root.add(ball.add(edge, middle))
     balls.push({ ball, middle })
@@ -89,13 +91,40 @@ export function createMarks(): Marks {
   ], 3))
   const arrow = new Mesh(shape, blue)
   arrow.name = 'marks-arrow'
-  arrow.renderOrder = ON_TOP + 1
+  arrow.renderOrder = ON_TOP + 4
   arrow.visible = false
   root.add(arrow)
 
+  // -- Handles of the turn and of the two ends of a road, under the arrow and the balls --
+
+  // In pixels, seen from the front
+  const curl = new RingGeometry(3, 5, 24, 1, 0, 1.5 * Math.PI)
+  const cross = new BufferGeometry().setAttribute('position', new Float32BufferAttribute([
+    -5, -1, 0, 5, -1, 0, 5, 1, 0, -5, -1, 0, 5, 1, 0, -5, 1, 0,
+    -1, -5, 0, 1, -5, 0, 1, 5, 0, -1, -5, 0, 1, 5, 0, -1, 5, 0,
+  ], 3))
+  const addGrip = (kind: Handle['kind']) => {
+    const turn = kind === 'turn'
+    const grip = new Object3D(), edge = new Mesh(disc, turn ? blue : white), middle = new Mesh(disc, turn ? white : blue), sign = new Mesh(turn ? curl : cross, turn ? blue : white)
+    grip.name = `marks-${kind}`
+    grip.visible = false
+    edge.scale.setScalar(GRIP + 1)
+    middle.scale.setScalar(GRIP - 1)
+    edge.renderOrder = ON_TOP + 1
+    middle.renderOrder = ON_TOP + 2
+    sign.renderOrder = ON_TOP + 3
+    root.add(grip.add(edge, middle, sign))
+    return grip
+  }
+  const grips = { turn: addGrip('turn'), start: addGrip('start'), end: addGrip('end') }
+  let shown: { state: EditorState; bridges: readonly Bridge[] } | undefined // what the handles are of
+  let placed: Handle[] = [] // where they were put for the last picture
+
   return {
     root,
-    update(state, errors, bridges, mouse, held) {
+    update(state, errors, bridges, mouse, held, turning) {
+      // No handle while another thing is held
+      shown = held && !turning ? undefined : { state, bridges }
       const { map, selection, tool, painting, grassPainting, draft } = state
       selected.set([map, selection, bridges], () => selectedLines(map, selection, bridges))
       atMouse.set([tool, painting, grassPainting, draft, mouse], () => mouseLines(state, mouse))
@@ -129,7 +158,14 @@ export function createMarks(): Marks {
       const perPixel = (2 * Math.tan(MathUtils.degToRad(camera.fov) / 2)) / height
       // By the depth, not the distance: the same size at the side of the picture too
       const pixelAt = (place: Vector3) => to.subVectors(place, camera.position).dot(forward) * perPixel // metres
-      for (const object of [arrow, ...balls.map(({ ball }) => ball)]) {
+      // Their places are in pixels too, so they are found anew with each camera
+      placed = shown ? handlesOf(shown.state, shown.bridges, ([x, z], level) => pixelAt(new Vector3(x, level, z))) : []
+      for (const grip of Object.values(grips)) grip.visible = false
+      for (const { kind, at: [x, z], level } of placed) {
+        grips[kind].visible = true
+        grips[kind].position.set(x, level, z)
+      }
+      for (const object of [arrow, ...balls.map(({ ball }) => ball), ...Object.values(grips)]) {
         object.quaternion.copy(camera.quaternion)
         object.scale.setScalar(pixelAt(object.position))
       }
@@ -156,6 +192,11 @@ export function createMarks(): Marks {
       if (best !== undefined) return { point: best }
       const foot = arrow.visible ? screen(arrow.position) : undefined
       if (foot && Math.hypot(x - foot[0], y - MathUtils.clamp(y, foot[1] - top, foot[1] - GAP)) <= HIT) return 'arrow'
+      const handle = placed.find(({ at: [atX, atZ], level }) => {
+        const on = screen(new Vector3(atX, level, atZ))
+        return on && Math.hypot(x - on[0], y - on[1]) <= GRIP
+      })
+      if (handle) return { handle }
     },
     dispose() {
       root.removeFromParent()
@@ -163,7 +204,7 @@ export function createMarks(): Marks {
         object.geometry.dispose()
         object.material.dispose()
       }
-      for (const part of [disc, shape, blue, white]) part.dispose()
+      for (const part of [disc, shape, curl, cross, blue, white]) part.dispose()
     },
   }
 }

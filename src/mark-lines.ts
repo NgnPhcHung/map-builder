@@ -3,7 +3,7 @@ import { ASSETS, HOLES } from './assets.ts'
 import type { Bridge } from './bridges.ts'
 import { lineOf } from './curve.ts'
 import type { Point } from './curve.ts'
-import { isPaintTool, isRoadTool } from './editor.ts'
+import { extendedRoad, isPaintTool, isRoadTool } from './editor.ts'
 import type { EditorState, Selection } from './editor.ts'
 import { findItem } from './items.ts'
 import type { Found } from './items.ts'
@@ -29,7 +29,7 @@ const circle = ([x, z]: Point, radius: number, heightAt: (x: number, z: number) 
   })
 
 // The radius of the marks of the flat map
-const radiusOf = (metres: number) => Math.max(Math.min(metres, LIMITS.width), SMALLEST)
+export const radiusOf = (metres: number) => Math.max(Math.min(metres, LIMITS.width), SMALLEST)
 
 const objectLine = ({ x, z, asset, scale }: MapObject) => circle([x, z], radiusOf((ASSETS.get(asset)?.radius ?? 0) * scale))
 /** The radius of the ring of a selected object: around the crown of a tree, so that the leaves do not hide it. */
@@ -78,11 +78,14 @@ export function errorLines(map: MapFile, errors: ReadonlySet<string>, bridges: r
 }
 
 /** The circle of the brush or of Grass around the mouse, or the road that is drawn. */
-export function mouseLines({ tool, painting, grassPainting, draft }: EditorState, mouse: Point | undefined): Line3[] {
+export function mouseLines({ tool, painting, grassPainting, draft, extending, map }: EditorState, mouse: Point | undefined): Line3[] {
   if (isPaintTool(tool)) return mouse ? [circle(mouse, (tool === 'grass' ? grassPainting : painting).radius)] : []
   if (!isRoadTool(tool)) return []
   const end = draft.at(-1)
   // Just after a click the mouse is on the last point
   const points = end && mouse && (mouse[0] !== end[0] || mouse[1] !== end[1]) ? [...draft, mouse] : [...draft]
-  return points.length < 2 ? [] : [onGround(lineOf(points).samples)]
+  if (points.length < 2) return []
+  // A road that gets longer is shown whole, with its new curve
+  const road = map.roads.find(({ id }) => id === extending?.road)
+  return extending && road ? edgesOf(extendedRoad(road, extending.end, points.slice(1)), [], LIFT) : [onGround(lineOf(points).samples)]
 }

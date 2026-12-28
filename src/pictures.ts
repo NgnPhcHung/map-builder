@@ -128,9 +128,9 @@ export const LEAVES: Readonly<Record<string, { x: number; z: number; radius: num
   Tree_Banana: { x: 0.2, z: -0.33, radius: 1.76 },
 }
 
-export const TOP = { file: '/pictures/top.webp', cell: 256, columns: 8, metres: topMetres }
+export const TOP = { file: 'pictures/top.webp', cell: 256, columns: 8, metres: topMetres }
 
 /** From the front and above. `metres`: the width at scale 1, for the text on a card. */
-export const CARDS = { file: '/pictures/cards.webp', cell: 192, columns: 8, names: Object.keys(cardMetres), metres: cardMetres }
+export const CARDS = { file: 'pictures/cards.webp', cell: 192, columns: 8, names: Object.keys(cardMetres), metres: cardMetres }
 
 export const cellAt = (index: number, cell: number, columns: number): [x: number, y: number] => [(index % columns) * cell, Math.floor(index / columns) * cell]
