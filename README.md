@@ -4,6 +4,12 @@ Status on 2026-12-28: Big Boss approved the map format and the collision way, se
 
 An app that turns a screenshot or a hand drawing into a map file. The game Ride Roam (folder `../buildrideroam`; Three.js, Vite, TypeScript) reads that file and builds the map with 3D assets that Big Boss provides later.
 
+## Web page
+
+- The app is at https://ngnphchung.github.io/map-builder/
+- Each push to `master` publishes it, after the tests pass.
+- Maps stay in the browser of each machine. Move one with "Save map" and "Open map".
+
 ## What Big Boss wants
 
 - A map from an image that shows, for example: a road with curves, holes, trees on both sides, walls, a dirt road.
