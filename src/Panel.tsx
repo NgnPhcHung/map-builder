@@ -12,7 +12,7 @@ import type { Found } from './items.ts'
 import { LIMITS } from './map-file.ts'
 import type { Road } from './map-file.ts'
 
-const TOOLS: [Tool, string][] = [['select', 'Select'], ['asphalt', 'Road'], ['dirt', 'Dirt road'], ['object', 'Object'], ['brush', 'Brush'], ['grass', 'Grass'], ['hole', 'Hole'], ['gate', 'Gate'], ['wall', 'Wall']]
+const TOOLS: [Tool, string][] = [['select', 'Select'], ['asphalt', 'Road'], ['dirt', 'Dirt road'], ['sand', 'Sand road'], ['wet', 'Wet road'], ['object', 'Object'], ['brush', 'Brush'], ['grass', 'Grass'], ['hole', 'Hole'], ['gate', 'Gate'], ['wall', 'Wall']]
 
 /** A mouse click must not leave focus on a button; a typed width is saved first. */
 export function keepFocus(event: MouseEvent) {
@@ -35,6 +35,8 @@ function RoadFields({ editor, road, roads, point }: { editor: Editor; road: Road
       <legend>Selected road</legend>
       <button type='button' aria-pressed={road.surface === 'asphalt'} onClick={() => editor.setRoad({ surface: 'asphalt' })}>Asphalt</button>
       <button type='button' aria-pressed={road.surface === 'dirt'} onClick={() => editor.setRoad({ surface: 'dirt' })}>Dirt</button>
+      <button type='button' aria-pressed={road.surface === 'sand'} onClick={() => editor.setRoad({ surface: 'sand' })}>Sand</button>
+      <button type='button' aria-pressed={road.surface === 'wet'} onClick={() => editor.setRoad({ surface: 'wet' })}>Wet</button>
       <label>
         Width (m){' '}
         <input
@@ -247,10 +249,14 @@ function ItemFields({ editor, found, pair }: { editor: Editor; found: Found; pai
   )
 }
 
+const ROAD_HINT = 'Click to add points. Enter or double click ends, Escape cancels, Backspace removes the last point.'
+
 const HINTS: Record<Tool, string> = {
   select: '',
-  asphalt: 'Click to add points. Enter or double click ends, Escape cancels, Backspace removes the last point.',
-  dirt: 'Click to add points. Enter or double click ends, Escape cancels, Backspace removes the last point.',
+  asphalt: ROAD_HINT,
+  dirt: ROAD_HINT,
+  sand: ROAD_HINT,
+  wet: ROAD_HINT,
   object: 'Click to place one object.',
   brush: 'Hold and paint. Alt + paint removes this group. Escape cancels the stroke. Space + drag moves the map.',
   grass: 'Hold and paint. Alt + paint removes all grass. Escape cancels the stroke. Space + drag moves the map.',

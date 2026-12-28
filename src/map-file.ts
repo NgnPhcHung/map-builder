@@ -6,7 +6,8 @@ import { areaOf, boxInArea, circleInArea, distanceToShape, piecesOf, placesOf, r
 import type { Area } from './walls.ts'
 
 export type Gate = { id: string; x: number; z: number; height: number; turn: number; width: number }
-export type Road = { id: string; surface: 'asphalt' | 'dirt'; width: number; points: RoadPoint[] }
+export const SURFACES = ['asphalt', 'dirt', 'sand', 'wet'] as const
+export type Road = { id: string; surface: (typeof SURFACES)[number]; width: number; points: RoadPoint[] }
 export type MapObject = { id: string; asset: string; x: number; z: number; turn: number; scale: number; seed: number }
 export type Wall = { id: string; asset: string; x: number; z: number; turn: number; pieces: string[] } // x, z, turn: the start of the first piece
 export type Hole = { id: string; asset: string; x: number; z: number; turn: number }
@@ -39,7 +40,7 @@ export const KEEP_FREE: Box = { minX: 1, maxX: 15, minZ: 8, maxZ: 13.2 }
 export const PLAYER_START: Point = [7.6, 19.2]
 
 const AT_END = 1 // metres: a gate this near a road end must point the right way
-const MAX_SLOPE: Record<Road['surface'], number> = { asphalt: 12, dirt: 18 } // percent
+const MAX_SLOPE: Record<Road['surface'], number> = { asphalt: 12, dirt: 18, sand: 18, wet: 18 } // percent
 
 // The search for a free way
 const CELL = 0.5
@@ -81,7 +82,7 @@ function coordinate(value: unknown, at: string, report: Report) {
 
 const version = (value: unknown, _at: string, report: Report) => (value === 1 ? 1 : void report('version must be 1'))
 
-const surface = (value: unknown, at: string, report: Report) => (value === 'asphalt' || value === 'dirt' ? value : void report(`${at} must be asphalt or dirt`))
+const surface = (value: unknown, at: string, report: Report) => SURFACES.find((known) => known === value) ?? void report(`${at} must be asphalt, dirt, sand or wet`)
 
 function list<T>(max: number, one: (value: unknown, at: string, report: Report) => T | undefined) {
   return (value: unknown, at: string, report: Report): T[] | undefined => {

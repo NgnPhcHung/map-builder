@@ -42,7 +42,7 @@ An app that turns a screenshot or a hand drawing into a map file. The game Ride 
 | Units | Metres and radians, axes of the game: x and z on the ground, `turn` around y |
 | `id` | Never used again after something is deleted, because a later save holds changes by id |
 | `gates` | None: a separate map. Two: a piece that joins the road. Each is `{ id, x, z, height, turn, width }`; `height` is 0 for now. `turn` is the way you ride: into the piece at the first gate of the list, out of it at the second. At `turn` 0 the road runs along +X. Two pieces join when the turns are the same (approved by Big Boss, 2026-12-27) |
-| `roads` | `surface` is `asphalt` or `dirt`. The road may turn back. A point is `[x, z]` or `[x, z, height]`, see "Road heights" |
+| `roads` | `surface` is `asphalt`, `dirt`, `sand` or `wet` (wet dirt), see "Road types". The road may turn back. A point is `[x, z]` or `[x, z, height]`, see "Road heights" |
 | `objects` | Places in the world, not along the road. `asset` is the exact shape, so a new shape never changes an old map. `seed` makes the plant for trees and bushes; for grass and rocks it only changes the colour a little |
 | `walls` | A row of whole pieces, see "Walls". `x`, `z`, `turn`: the start of the first piece. `pieces`: 1 or more names without the kind, in order, never an end piece |
 | `holes` | `Road_Pothole` or `Road_Pothole_Giant`, fully on a road, no scale. The game adds the `_Lid` at the same place and turn |
@@ -83,13 +83,20 @@ Sizes are in `../3d-research/nature/nature-spec.md` and `../3d-research/road/roa
 - The game always adds both ends: `<kind>_End_Start` at the start of the row, `<kind>_End_Finish` where the next piece would start. They are not in the file.
 - The hill goes 8.4 to about 14 m behind the wall. A road, a solid object or the garage (house and keep-free zone) in the area of the row, with its ends, is an error.
 
+### Road types (`sand` and `wet` approved by Big Boss, 2026-12-28; the game has only the look of asphalt)
+
+- `sand` and `wet` act like `dirt` in the editor: 4 m wide at first (an estimate), no middle line, no bridge.
+- `wet` is always wet. It does not depend on rain.
+- The editor uses its own clear colours, because wet dirt and asphalt are both dark on a small map. The colours in the game are the ones of `modeling` (`../3d-research/dirt/dirt.ts`).
+- Open, for the plan of the game: if `sand` and `wet` give less grip.
+
 ### Road heights (approved by Big Boss, 2026-12-27; the game has no heights yet)
 
-- The third number of a road point is its height in metres, 0 to 100. Missing means 0, so older files stay valid. Any road may have heights, also a dirt road.
+- The third number of a road point is its height in metres, 0 to 100. Missing means 0, so older files stay valid. Any road may have heights, also one that is not asphalt.
 - The line in x and z does not change: it is still calculated with y = 0. The height is a second curve over the distance `s` along that line, measured as for the bridges below.
 - That curve is a monotone cubic through `(s_i, h_i)`: it goes through every height and never past it. With `d_i = (h_{i+1} - h_i) / (s_{i+1} - s_i)`, the slope `m` is 0 at both ends of the road. At a point between, with `l` and `r` the lengths before and after it, and `a` and `b` the values of `d` before and after it: `m = 0` if `a b <= 0`, else `m = 3 (l + r) / ((2 r + l) / a + (r + 2 l) / b)`. A part shorter than 0.000001 m has `d = 0`.
 - Between two points, with `L` the length and `t` from 0 to 1: `h_i (1 + 2 t) (1 - t)^2 + m_i L t (1 - t)^2 + h_{i+1} t^2 (3 - 2 t) + m_{i+1} L t^2 (t - 1)`. The editor and the game share the test file `test/road-heights.json`.
-- Between two flat points the steepest place is 1.5 times the average climb. Only a warning: more than 12 % on asphalt or 18 % on dirt at the steepest place. The numbers come from the road research of `modeling` and are not tested in the game.
+- Between two flat points the steepest place is 1.5 times the average climb. Only a warning: more than 12 % on asphalt or 18 % on the other types at the steepest place. The numbers for asphalt and dirt come from the road research of `modeling` and are not tested in the game; 18 % for `sand` and `wet` is an estimate.
 - Only a warning: two roads that meet or cross at the same level with more than 0.1 m between their heights, and a road that is not at height 0 at a gate. The editor stops after 100 warnings about two roads. The gate `height` stays 0 for now.
 - Open, for the plan of the Ride Roam session: what is beside a raised road and what may stand on it. An earth slope made by the game is only good for a few metres: at 100 m height it would be 150 m wide on each side. For hills the land between the roads must rise too, calculated from the roads or written in the file. Big Boss decides with that plan. The editor does not check any of this yet.
 
@@ -118,8 +125,8 @@ When two asphalt roads cross, one goes over the other by itself. The numbers are
 - Under the flat top the road is open: the deck is 1.2 m thick, so 5 m stay free. A ramp is solid down to the ground, its sides stop the bike and the feet. Solid objects and walls on or under a raised road are already errors, because no solid object or wall may touch any road.
 - Crossings near each other on one road get one long bridge.
 - No bridge, only a warning, and the crossing stays flat: the road is too short for the ramps, another road touches a ramp, another road touches the flat top without going under it or ends on it, the road itself comes back to within one road width of its own raised part, or one of the roads is not at height 0 there. Bridges on hills are a later step. There is never a bridge over a bridge.
-- One crossing gives a flat top with room only for the lower road itself. Any other road next to it, also a dirt road, touches a ramp, so there is no bridge. There is room for more roads only between two crossings that share one long bridge.
-- A dirt road never makes a bridge. It may pass under the flat top. A road that crosses itself stays flat.
+- One crossing gives a flat top with room only for the lower road itself. Any other road next to it, of any type, touches a ramp, so there is no bridge. There is room for more roads only between two crossings that share one long bridge.
+- Only asphalt makes a bridge. The other road types may pass under the flat top. A road that crosses itself stays flat.
 - A hole belongs to the highest road that it is fully on.
 - The editor works out `bridges` from the roads on every save and does not use the ones in a file it opens. It does this in a web worker, so the page never stops (Big Boss, 2026-12-27): a normal file at the limits takes up to about 1.5 s when it is opened. 100 roads on top of each other took 3 s, with different heights 21 s. A save waits for the result. The game only reads them. No field means no bridge.
 - The models `Bridge_Over` and `Bridge_Over_Ramp` (`../3d-research/tunnel/tunnel-spec.md`) do not fit these bridges: they are straight, only for a right angle, their ramps are 77.75 m without rounding, and nothing can ride on them. So the game makes the deck and the ramps in code, along the curve.
@@ -202,7 +209,7 @@ From reading the code of `../buildrideroam` on 2026-12-27.
 | A road that can turn back or cross itself | One `z` for each `x`, bends repeat every 2.4 km: `onRoad` in `src/road.ts:32` |
 | A list of objects for the whole map | The same objects in every 80 m: `src/layout.ts:15` to `108` |
 | Holes | The ground height is never below 0, it only rises for rocks: `groundHeight` in `src/layout.ts:347` |
-| Dirt road | One road surface, asphalt: `ROAD_BANDS` in `src/world.ts:50` |
+| Dirt, sand and wet roads | One road surface, asphalt: `ROAD_BANDS` in `src/world.ts:50` |
 | Walls | Solid today: trees, boulders, rails, house: `hardAt` in `src/layout.ts:320` |
 
 Many game files use `onRoad` and the lists in `layout.ts`, so the free road is a large change. Hills are a separate, expensive step: the bike is always at height 0 (`src/main.ts:145`).
@@ -222,6 +229,7 @@ Vite, TypeScript, React for the panels, one Canvas 2D without a canvas library, 
 9. Done: bridges, calculated in a web worker, with two buttons on a selected asphalt road: "Over other roads" and "Under other roads". They move the road to the end or the start of `roads`. The drawing shows the flat top with a dark edge and the ramps with a light edge.
 10. Done: road heights.
 11. Done: grass squares.
+12. Done: road types `sand` and `wet`.
 
 ## Build order of the whole project (proposal)
 

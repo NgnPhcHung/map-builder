@@ -78,6 +78,15 @@ test('a dirt road never goes up and never makes a bridge, but may pass under the
   assert.deepEqual(upper([along('a', 0, 150, { width: 30 }), under, across('b')]), ['b'])
 })
 
+test('a sand or wet road makes no bridge and may pass under the flat top, as dirt does', () => {
+  for (const surface of ['sand', 'wet'] as const) {
+    flat([along('a'), across('b', 0, { surface })])
+    flat([along('a', 0, 150, { surface }), across('b')])
+    const under = along('c', 8, 40, { surface })
+    assert.deepEqual(upper([along('a', 0, 150, { width: 30 }), under, across('b')]), ['b'])
+  }
+})
+
 test('flat tops less than two ramps apart make one bridge, else two', () => {
   const two = (apart: number) => upper([across('a', -apart / 2), across('b', apart / 2), along('c', 0, 300)])
   assert.deepEqual(two(240), ['c'])

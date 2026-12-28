@@ -9,7 +9,7 @@ import { createGrassStroke } from './grass.ts'
 import type { GrassBrush } from './grass.ts'
 import { heightAt, heightOf, withHeight } from './heights.ts'
 import { GROUPS, SEEDS, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
-import { LIMITS, holeOnRoad } from './map-file.ts'
+import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
 import { nextStraight, otherSide, withKind } from './walls.ts'
@@ -38,12 +38,12 @@ export type EditorState = {
 }
 export type Editor = ReturnType<typeof createEditor>
 
-export const WIDTHS: Record<Surface, number> = { asphalt: 10.6, dirt: 4 } // dirt is an estimate
+export const WIDTHS: Record<Surface, number> = { asphalt: 10.6, dirt: 4, sand: 4, wet: 4 } // all but asphalt are estimates
 export const MAX_STEPS = 200
 const DOUBLE_MS = 400
 
 const clamp = (value: number) => Math.min(LIMITS.coordinate, Math.max(-LIMITS.coordinate, value))
-export const isRoadTool = (tool: Tool): tool is Surface => tool === 'asphalt' || tool === 'dirt'
+export const isRoadTool = (tool: Tool): tool is Surface => SURFACES.some((surface) => surface === tool)
 export const isPaintTool = (tool: Tool) => tool === 'brush' || tool === 'grass' // a circle at the mouse, painted while held
 export const inside = ([x, z]: Point): Point => [clamp(x), clamp(z)]
 

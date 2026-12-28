@@ -55,7 +55,15 @@ test('version, fields and numbers', () => {
   has({ ...base, more: 1 }, 'unknown field more')
   for (const x of [NaN, Infinity]) has({ ...base, objects: [{ ...object, x }] }, 'objects[0].x must be a number')
   has({ ...base, objects: [{ ...object, turn: JSON.parse('1e999') }] }, 'must be a number')
-  has({ ...base, roads: [{ ...road, surface: 'sand' }] }, 'asphalt or dirt')
+  for (const surface of ['mud', '__proto__']) has({ ...base, roads: [{ ...road, surface }] }, 'asphalt, dirt, sand or wet')
+})
+
+test('all four surfaces are read and written back the same', () => {
+  for (const surface of ['asphalt', 'dirt', 'sand', 'wet']) {
+    const value = { ...base, roads: [{ ...road, surface }] }
+    const { map } = readMap(value)
+    assert.deepEqual(JSON.parse(JSON.stringify(map)).roads, value.roads)
+  }
 })
 
 test('ids', () => {
@@ -198,6 +206,10 @@ test('a slope above 12 % on asphalt or 18 % on dirt is one warning with the valu
   assert.deepEqual(climb(11.99, 'dirt'), [])
   assert.deepEqual(climb(12, 'dirt'), [])
   assert.deepEqual(climb(12.01, 'dirt'), ['warning r1 the steepest place is 18.1 %, more than 18 % for dirt'])
+  for (const surface of ['sand', 'wet']) {
+    assert.deepEqual(climb(12, surface), [])
+    assert.deepEqual(climb(12.01, surface), [`warning r1 the steepest place is 18.1 %, more than 18 % for ${surface}`])
+  }
   // Up and down again: still one for the road
   assert.equal(messages(withPoints([[-60, 0], [0, 0, 20], [60, 0]])).length, 1)
 })

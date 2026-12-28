@@ -11,6 +11,8 @@ import { HOUSE, KEEP_FREE, PLAYER_START } from './map-file.ts'
 import type { PictureState } from './picture-store.ts'
 import { toWorld } from './picture.ts'
 
+const COLOURS: Record<Surface, string> = { asphalt: '#55585e', dirt: '#b08454', sand: '#e9c46a', wet: '#6b4527' }
+
 /** Sizes are CSS pixels: the caller has already scaled the context for the screen density. */
 export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, state: EditorState, mouse?: Point, errors: ReadonlySet<string> = new Set(), picture?: PictureState<ImageBitmap>, bridges: readonly Bridge[] = []) {
   ctx.fillStyle = '#f4f2ec'
@@ -61,7 +63,7 @@ export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, 
       ctx.lineWidth = thick + 4
       ctx.stroke(path)
     }
-    const colour = surface === 'asphalt' ? '#55585e' : '#b08454'
+    const colour = COLOURS[surface]
     ctx.strokeStyle = edge ?? colour
     ctx.lineWidth = thick
     ctx.stroke(path)

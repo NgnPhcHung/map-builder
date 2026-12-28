@@ -55,6 +55,25 @@ test('double click ends the road without two equal points; one point is not kept
   assert.equal(editor.getSnapshot().draft.length, 0)
 })
 
+test('a sand and a wet road are 4 m wide; a selected road changes its type; one step each', () => {
+  for (const surface of ['sand', 'wet'] as const) {
+    const editor = createEditor()
+    editor.setTool(surface)
+    click(editor, [0, 0])
+    double(editor, [20, 0])
+    assert.deepEqual([roads(editor)[0].surface, roads(editor)[0].width], [surface, 4])
+    editor.undo()
+    assert.equal(roads(editor).length, 0)
+    editor.redo()
+    editor.setTool('select')
+    click(editor, [0, 0])
+    editor.setRoad({ surface: 'asphalt' })
+    assert.equal(roads(editor)[0].surface, 'asphalt')
+    editor.undo()
+    assert.equal(roads(editor)[0].surface, surface)
+  }
+})
+
 test('escape and backspace while drawing', () => {
   const editor = createEditor()
   editor.setTool('asphalt')
