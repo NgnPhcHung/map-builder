@@ -161,6 +161,8 @@ Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The deta
 - A random wall needs a road within 30 m. It runs along that road and faces it.
 - Problems: errors are shown live and block Save. A tight bend is only a warning: this is not built, because the smallest bend radius is still an open question.
 - Autosave in the browser.
+- The flat map shows trees, bushes, rocks and small things as pictures from above, turned and sized as in the map. A small one stays a shape: with a picture 8 pixels wide or less, and in a map with more than 2000 objects 16 pixels or less. Trees are a little see-through, so that a hole, a gate or a wall under them can be seen. The blue and red marks of those three, and a selected hole, gate or wall, are drawn over the trees.
+- A click on the leaves of a tree selects the tree, also where they lie over a road. Each kind of tree has one circle for its leaves; between two trees the one with the nearer circle middle wins. A road point or another thing at the click comes first. To work on the road under a tree, click beside the leaves. A drag that starts on the leaves moves the tree; Space + drag still moves the map.
 - Two parts come from Big Boss's project dotto (https://github.com/NgnPhcHung/dotto): the camera (`camera.ts`, without the pixel rounding and fixed zoom steps) and the autosave (`indexeddb-store.adapter.ts`). The editor state lives outside React, as in dotto. Each undo step keeps the whole map.
 - Not in the first version: "Find road", online saving.
 
@@ -201,6 +203,13 @@ cp ../buildrideroam/public/kit.glb public/models/
 
 - Not `../3d-research/map/kit.glb`: that is another version.
 - `src/plant.ts` is `../buildrideroam/src/plant.ts` with two changes to keep: `recipeNames` with its helper `recipesOf`, and `randomOf` from the game's `layout.ts` inside the file instead of an import.
+
+The pictures are made from the models, into `public/pictures/top.webp` (the flat map) and `cards.webp` (the things from the front, for a later step). Make them again when a model, `src/plant.ts` or the list of assets changes:
+
+1. `npm run dev`, then open http://localhost:5175/pictures.html. This page is not part of the build.
+2. Save both files with the two links into `public/pictures/`.
+3. Copy the three tables from the page into `topMetres`, `cardMetres` and `LEAVES` in `src/pictures.ts`.
+4. `npm test`.
 
 First sketch and data flow:
 

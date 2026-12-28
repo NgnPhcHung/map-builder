@@ -11,6 +11,7 @@ import { findItem } from './items.ts'
 import { createPicture } from './picture-store.ts'
 import { PictureFields } from './PictureFields.tsx'
 import type { Place } from './picture.ts'
+import { TOP } from './pictures.ts'
 import { Panel, keepFocus } from './Panel.tsx'
 import { boxOf, createChecker } from './problems.ts'
 import { Problems } from './Problems.tsx'
@@ -108,6 +109,7 @@ export function MapView({ storage }: { storage: Storage }) {
     // x and y: where the pointer was; a point drag has not moved until it passes SLOP
     let drag: { id: number; x: number; y: number; point?: { from: Point; moved: boolean }; stroke?: boolean; picture?: { from: Place; angle?: number }; mark?: { moved: boolean } } | undefined
     let space = false
+    let sheet: ImageBitmap | undefined
 
     const paint = () => {
       cancelAnimationFrame(frame)
@@ -117,7 +119,7 @@ export function MapView({ storage }: { storage: Storage }) {
       const dpr = window.devicePixelRatio
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const { errors, bridges } = checker.getSnapshot()
-      draw(ctx, camera, width, height, editor.getSnapshot(), mouse && inside(screenToWorld(camera, mouse.x, mouse.y)), errors, picture.getSnapshot(), bridges)
+      draw(ctx, camera, width, height, editor.getSnapshot(), mouse && inside(screenToWorld(camera, mouse.x, mouse.y)), errors, picture.getSnapshot(), bridges, sheet)
       const metres = gridStep(camera.zoom, 80)
       if (barRef.current) barRef.current.style.width = `${metres * camera.zoom}px`
       if (lengthRef.current) lengthRef.current.textContent = `${metres} m`
@@ -135,6 +137,15 @@ export function MapView({ storage }: { storage: Storage }) {
     const showCursor = () => {
       canvas.style.cursor = drag && !drag.stroke ? (drag.point || drag.picture ? 'move' : 'grabbing') : space ? 'grab' : editor.getSnapshot().tool === 'picture' ? 'move' : editor.getSnapshot().tool === 'select' ? 'default' : 'crosshair'
     }
+    // Until it has come, and if it is missing, the map shows shapes
+    void fetch(TOP.file)
+      .then((response) => response.blob())
+      .then(createImageBitmap)
+      .then((made) => {
+        sheet = made
+        repaint()
+      })
+      .catch((reason: unknown) => void console.warn(reason))
     const unsubscribePicture = picture.subscribe(repaint)
     const unsubscribe = editor.subscribe(() => {
       if (editor.getSnapshot().tool !== 'scale') picture.clearPoints()

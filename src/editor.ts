@@ -10,7 +10,7 @@ import type { Point, RoadPoint } from './curve.ts'
 import { createGrassStroke } from './grass.ts'
 import type { GrassBrush } from './grass.ts'
 import { heightAt, heightOf, withHeight } from './heights.ts'
-import { GROUPS, SEEDS, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
+import { GROUPS, SEEDS, crownAt, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
 import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
@@ -72,6 +72,9 @@ export function hitTest(map: MapFile, selection: Selection | undefined, at: Poin
     const hit = pointOf(road)
     if (hit) return hit
   }
+  // Leaves lie over the road, so a click on them means the tree
+  const tree = crownAt(map.objects, at)
+  if (tree) return { item: tree.id }
   const road = roads.find(({ width, points }) => {
     const reach = Math.max(width / 2, tolerance)
     return distanceToRoad(at, lineOf(points), reach + 1) <= reach

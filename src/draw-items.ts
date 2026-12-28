@@ -1,17 +1,23 @@
-// Simple top view of gates, holes and objects. No allocation for each object; one big path for a group is slow in Chrome.
+// Top view of gates, holes and objects. No allocation for each object; one big path for a group is slow in Chrome.
 import { ASSETS, HOLES } from './assets.ts'
 import type { Asset } from './assets.ts'
 import type { Camera } from './camera.ts'
 import type { Point } from './curve.ts'
 import { GATE_DEPTH } from './items.ts'
 import { LIMITS } from './map-file.ts'
-import type { MapFile, MapObject, Wall } from './map-file.ts'
+import type { Gate, Hole, MapFile, MapObject, Wall } from './map-file.ts'
+import { TOP, cellAt } from './pictures.ts'
 import { areaOf, onPiece, placesOf, toWorld } from './walls.ts'
 
 const MIN_RADIUS = 3 // pixels
 const TINY = 4 // pixels: up to this radius a square, no path and no outline
+const PICTURE = 8 // pixels, half side: up to this a picture cannot be read, and thousands of them take longer than the shapes
+const MANY = 2000 // objects: up to these, pictures start where the squares end. 2000 such pictures take 7 ms, 5000 take all of 16 ms
+const TREE_ALPHA = 0.75 // a hole, gate or wall under a tree stays visible
 const SPRITE = 64 // pixels, radius of the crown picture
 const CROWN = 'rgba(46, 125, 50, 0.16)'
+const ERROR_LINES: [colour: string, width: number][] = [['#fff', 4], ['#d50000', 2]]
+const CELLS = new Map(Object.keys(TOP.metres).map((name, i) => [name, cellAt(i, TOP.cell, TOP.columns)]))
 
 let crownSprite: HTMLCanvasElement | undefined
 /** One picture of a crown: copying it is much cheaper than a path for each small tree. */
@@ -102,25 +108,35 @@ export function drawWalls(ctx: CanvasRenderingContext2D, { zoom, panX, panY }: C
 
 /** A red square around each object, hole and gate with an error, also one of an unknown asset. */
 export function drawErrors(ctx: CanvasRenderingContext2D, { zoom, panX, panY }: Camera, width: number, height: number, { gates, holes, objects }: MapFile, errors: ReadonlySet<string>) {
-  ctx.strokeStyle = '#d50000'
-  ctx.lineWidth = 2
   const mark = ({ id, x, z }: { id: string; x: number; z: number }, metres: number) => {
     if (!errors.has(id)) return
     const r = Math.max(Math.min(metres, LIMITS.width) * zoom, MIN_RADIUS) + 3
     const px = panX + x * zoom, py = panY + z * zoom
     if (px >= -r && px <= width + r && py >= -r && py <= height + r) ctx.strokeRect(px - r, py - r, 2 * r, 2 * r)
   }
-  for (const item of objects) mark(item, (ASSETS.get(item.asset)?.radius ?? 0) * item.scale)
-  for (const item of holes) mark(item, (HOLES.get(item.asset)?.length ?? 0) / 2)
-  for (const item of gates) mark(item, item.width / 2)
+  // White under the red, which is hard to see on a dark picture. All white first: then no neighbour covers a red line
+  for (const [colour, line] of ERROR_LINES) {
+    ctx.strokeStyle = colour
+    ctx.lineWidth = line
+    for (const item of objects) mark(item, (ASSETS.get(item.asset)?.radius ?? 0) * item.scale)
+    for (const item of holes) mark(item, (HOLES.get(item.asset)?.length ?? 0) / 2)
+    for (const item of gates) mark(item, item.width / 2)
+  }
 }
 
-export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, { gates, holes, objects }: MapFile, selected?: string) {
+/** `sheet`: the file of TOP. Without it, and for things that are small on the screen, shapes are drawn. */
+export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, { gates, holes, objects }: MapFile, selected?: string, sheet?: CanvasImageSource) {
   const { zoom, panX, panY } = cam
+  // Half the side of the picture of an object on the screen; 0: it is drawn as a shape
+  const smallest = objects.length > MANY ? PICTURE : TINY
+  const halfOf = ({ asset, scale }: MapObject) => {
+    const half = sheet ? (TOP.metres[asset] * scale * zoom) / 2 : 0
+    return half > smallest ? half : 0
+  }
   let marked: MapObject | undefined
   ctx.lineWidth = 1
 
-  for (const { id, x, z, turn, width: metres } of gates) {
+  const drawGate = ({ id, x, z, turn, width: metres }: Gate) => {
     ctx.save()
     ctx.translate(panX + x * zoom, panY + z * zoom)
     ctx.rotate(-turn)
@@ -148,14 +164,14 @@ export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: num
     ctx.restore()
   }
 
-  for (const { id, asset, x, z, turn } of holes) {
+  const drawHole = ({ id, asset, x, z, turn }: Hole) => {
     const size = HOLES.get(asset)
     const px = panX + x * zoom, py = panY + z * zoom
-    if (!size) continue
+    if (!size) return
     // Both sides grow together, so the turn stays visible
     const grow = Math.max(zoom, 10 / size.width) / 2
     const rx = size.length * grow, ry = size.width * grow
-    if (px < -rx || px > width + rx || py < -rx || py > height + rx) continue
+    if (px < -rx || px > width + rx || py < -rx || py > height + rx) return
     ctx.beginPath()
     ctx.ellipse(px, py, rx, ry, -turn, 0, 2 * Math.PI)
     ctx.fillStyle = '#1a1208'
@@ -170,11 +186,15 @@ export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: num
     ctx.stroke()
   }
 
+  // The selected one comes last: a tree must not hide its blue mark
+  for (const gate of gates) if (gate.id !== selected) drawGate(gate)
+  for (const hole of holes) if (hole.id !== selected) drawHole(hole)
+
   // Crowns first, so every trunk is on top
   ctx.fillStyle = CROWN
   for (const item of objects) {
     const crown = ASSETS.get(item.asset)?.crown
-    if (!crown) continue
+    if (!crown || halfOf(item)) continue
     const r = crown * item.scale * zoom
     const x = panX + item.x * zoom, y = panY + item.z * zoom
     if (r <= MIN_RADIUS || x < -r || x > width + r || y < -r || y > height + r) continue
@@ -194,8 +214,21 @@ export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: num
       const asset = ASSETS.get(item.asset)
       if (asset?.group !== group) continue
       if (item.id === selected) marked = item
-      const r = Math.max(asset.radius * item.scale * zoom, MIN_RADIUS)
       const x = panX + item.x * zoom, y = panY + item.z * zoom
+      const half = halfOf(item), cell = CELLS.get(item.asset)
+      if (sheet && half && cell) {
+        // A turned square reaches further than its half side
+        const reach = half * Math.SQRT2
+        if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue
+        ctx.save()
+        if (group === 'tree') ctx.globalAlpha = TREE_ALPHA
+        ctx.translate(x, y)
+        ctx.rotate(-item.turn)
+        ctx.drawImage(sheet, cell[0], cell[1], TOP.cell, TOP.cell, -half, -half, 2 * half, 2 * half)
+        ctx.restore()
+        continue
+      }
+      const r = Math.max(asset.radius * item.scale * zoom, MIN_RADIUS)
       if (x < -r || x > width + r || y < -r || y > height + r) continue
       if (r <= TINY) {
         ctx.fillRect(x - 0.8 * r, y - 0.8 * r, 1.6 * r, 1.6 * r)
@@ -221,10 +254,18 @@ export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: num
   if (marked) {
     ctx.beginPath()
     ctx.arc(panX + marked.x * zoom, panY + marked.z * zoom, Math.max((ASSETS.get(marked.asset)?.radius ?? 0) * marked.scale * zoom, MIN_RADIUS) + 3, 0, 2 * Math.PI)
+    // White under both marks: blue and red alone are hard to see on a dark picture
+    ctx.strokeStyle = '#fff'
+    ctx.lineWidth = 6
+    ctx.stroke()
     ctx.strokeStyle = '#1565c0'
     ctx.lineWidth = 3
     ctx.stroke()
   }
+
+  const gate = gates.find(({ id }) => id === selected), hole = holes.find(({ id }) => id === selected)
+  if (gate) drawGate(gate)
+  if (hole) drawHole(hole)
 
   // Last and not rotated: readable on top of everything
   ctx.save()

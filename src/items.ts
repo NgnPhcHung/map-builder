@@ -5,6 +5,7 @@ import { distanceToRoad, endsOf, lineOf, turnFrom } from './curve.ts'
 import type { Point, RoadPoint } from './curve.ts'
 import { LIMITS } from './map-file.ts'
 import type { Gate, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
+import { LEAVES } from './pictures.ts'
 import { areaOf, distanceToShape } from './walls.ts'
 
 // The game measured its trees for seeds up to 59 (../buildrideroam/src/layout.ts)
@@ -74,6 +75,23 @@ export function hitObject({ asset, x, z, scale }: MapObject, at: Point, toleranc
   const reach = Math.max((ASSETS.get(asset)?.radius ?? 0) * scale, tolerance)
   const dx = at[0] - x, dz = at[1] - z
   return dx * dx + dz * dz <= reach * reach
+}
+
+/** The tree whose leaves are at the place. Between two trees the one with the nearer middle of leaves. */
+export function crownAt(objects: readonly MapObject[], at: Point): MapObject | undefined {
+  let found: MapObject | undefined, nearest = Infinity
+  for (const item of objects) {
+    // Own keys only: `constructor` is no tree
+    if (!Object.hasOwn(LEAVES, item.asset)) continue
+    const { x, z, radius } = LEAVES[item.asset]
+    const [along, across] = own(item, at)
+    const from = Math.hypot(along - x * item.scale, across - z * item.scale)
+    if (from <= radius * item.scale && from <= nearest) {
+      found = item
+      nearest = from
+    }
+  }
+  return found
 }
 
 /** Where `at` is, seen from a turned thing: along its own x and its own z. */

@@ -8,13 +8,14 @@ import { drawErrors, drawItems, drawWalls } from './draw-items.ts'
 import { WIDTHS, isPaintTool, isRoadTool } from './editor.ts'
 import type { EditorState, Surface } from './editor.ts'
 import { HOUSE, KEEP_FREE, PLAYER_START } from './map-file.ts'
+import type { Wall } from './map-file.ts'
 import type { PictureState } from './picture-store.ts'
 import { toWorld } from './picture.ts'
 
 const COLOURS: Record<Surface, string> = { asphalt: '#55585e', dirt: '#b08454', sand: '#e9c46a', wet: '#6b4527' }
 
 /** Sizes are CSS pixels: the caller has already scaled the context for the screen density. */
-export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, state: EditorState, mouse?: Point, errors: ReadonlySet<string> = new Set(), picture?: PictureState<ImageBitmap>, bridges: readonly Bridge[] = []) {
+export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, height: number, state: EditorState, mouse?: Point, errors: ReadonlySet<string> = new Set(), picture?: PictureState<ImageBitmap>, bridges: readonly Bridge[] = [], sheet?: CanvasImageSource) {
   ctx.fillStyle = '#f4f2ec'
   ctx.fillRect(0, 0, width, height)
 
@@ -138,8 +139,11 @@ export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, 
 
   ctx.globalAlpha = 1
 
-  drawWalls(ctx, cam, width, height, state.map.walls, state.selection?.item, errors)
-  drawItems(ctx, cam, width, height, state.map, state.selection?.item)
+  // A marked wall comes after the things: a tree must not hide its blue or red
+  const marked = (wall: Wall) => wall.id === state.selection?.item || errors.has(wall.id)
+  drawWalls(ctx, cam, width, height, state.map.walls.filter((wall) => !marked(wall)), undefined, errors)
+  drawItems(ctx, cam, width, height, state.map, state.selection?.item, sheet)
+  drawWalls(ctx, cam, width, height, state.map.walls.filter(marked), state.selection?.item, errors)
   if (errors.size) drawErrors(ctx, cam, width, height, state.map, errors)
 
   if (isPaintTool(state.tool) && mouse) {
