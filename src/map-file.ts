@@ -286,7 +286,7 @@ export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } 
       const near = ends.filter(({ at }) => Math.hypot(at[0] - x, at[1] - z) <= AT_END)
       // cos below 0: more than 90 degrees away, also for turns outside -PI to PI
       if (near.length && near.every((end) => Math.cos(turn - (i === 0 ? end.into : end.out)) < -1e-9)) error(`gate ${i + 1} must point ${i === 0 ? 'into' : 'out of'} the road`, id)
-      for (const end of near) if (end.height) warn(`road ${end.road} is at ${end.height} m at gate ${i + 1}, it must be 0 there`, end.road)
+      for (const end of near) if (end.height) warn(`road ${end.road} is at ${end.height} m at gate ${i + 1}, set the height of its end to 0`, end.road)
     })
   }
 
