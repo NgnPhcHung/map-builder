@@ -1,0 +1,725 @@
+// The editor state outside React, as in dotto: subscribe and getSnapshot. Every change makes a new map.
+import { ASSETS, HOLES, WALL_KINDS } from './assets.ts'
+import type { Asset } from './assets.ts'
+import { BRUSH_RADIUS, createStroke } from './brush.ts'
+import type { Brush, Density } from './brush.ts'
+import { alongOf, distanceToRoad, distanceToSegment, lineOf, stepsOf } from './curve.ts'
+import type { Point, RoadPoint } from './curve.ts'
+import { createGrassStroke } from './grass.ts'
+import type { GrassBrush } from './grass.ts'
+import { heightAt, heightOf, withHeight } from './heights.ts'
+import { GROUPS, SEEDS, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
+import { LIMITS, holeOnRoad } from './map-file.ts'
+import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
+import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
+import { nextStraight, otherSide, withKind } from './walls.ts'
+
+export type Surface = Road['surface']
+export type Tool = 'select' | Surface | 'object' | 'brush' | 'grass' | 'hole' | 'gate' | 'wall' | 'scale' | 'picture' // the last two are for the screenshot
+export type Selection = { road: string; point?: number; item?: undefined } | { item: string; road?: undefined; point?: undefined } // item: an object, hole, gate or wall
+export type ItemPatch = { turn?: number; scale?: number; asset?: string; seed?: number; width?: number }
+export type EditorState = {
+  readonly map: MapFile
+  readonly selection?: Selection
+  readonly tool: Tool
+  readonly kind: string // what the Object tool places: an exact name, or a name without shape for a random shape
+  readonly holeKind: string // what the Hole tool places
+  readonly wallKind: string // what the Wall tool places
+  readonly brush: Brush // kinds: the ones of its group that are on
+  readonly randomOn: boolean // the Random switch of the Object, Brush, Grass, Hole and Wall tools
+  readonly scatterGroup: Asset['group'] // what the Object tool places with Random on
+  readonly painting: Brush // what the next stroke uses: the brush, or the rolled one
+  readonly grassBrush: GrassBrush // the Grass tool: what is set
+  readonly grassPainting: GrassBrush // what its next stroke uses: the set one, or the rolled one
+  readonly draft: readonly Point[] // the road being drawn, not in the map yet
+  readonly notice: string // why the last action was refused
+  readonly canUndo: boolean
+  readonly canRedo: boolean
+}
+export type Editor = ReturnType<typeof createEditor>
+
+export const WIDTHS: Record<Surface, number> = { asphalt: 10.6, dirt: 4 } // dirt is an estimate
+export const MAX_STEPS = 200
+const DOUBLE_MS = 400
+
+const clamp = (value: number) => Math.min(LIMITS.coordinate, Math.max(-LIMITS.coordinate, value))
+export const isRoadTool = (tool: Tool): tool is Surface => tool === 'asphalt' || tool === 'dirt'
+export const isPaintTool = (tool: Tool) => tool === 'brush' || tool === 'grass' // a circle at the mouse, painted while held
+export const inside = ([x, z]: Point): Point => [clamp(x), clamp(z)]
+
+const same = (a: RoadPoint, b: RoadPoint) => a[0] === b[0] && a[1] === b[1]
+const distance = (a: RoadPoint, b: RoadPoint) => Math.hypot(a[0] - b[0], a[1] - b[1])
+
+/** Topmost first: points of the selected road, objects, holes, gates, walls, points of other roads, road surfaces. */
+export function hitTest(map: MapFile, selection: Selection | undefined, at: Point, tolerance: number): Selection | undefined {
+  const roads = [...map.roads].reverse()
+  const selected = roads.find((road) => road.id === selection?.road)
+  const pointOf = (road: Road): Selection | undefined => {
+    let best: number | undefined
+    let nearest = tolerance
+    road.points.forEach((point, i) => {
+      const away = distance(at, point)
+      if (away <= nearest) [best, nearest] = [i, away]
+    })
+    if (best !== undefined) return { road: road.id, point: best }
+  }
+  const above = (selected && pointOf(selected)) ?? hitItem(map, at, tolerance)
+  if (above) return above
+  for (const road of roads) {
+    const hit = pointOf(road)
+    if (hit) return hit
+  }
+  const road = roads.find(({ width, points }) => {
+    const reach = Math.max(width / 2, tolerance)
+    return distanceToRoad(at, lineOf(points), reach + 1) <= reach
+  })
+  return road && { road: road.id }
+}
+
+function hitItem({ objects, holes, gates, walls }: MapFile, at: Point, tolerance: number): Selection | undefined {
+  const found = objects.findLast((item) => hitObject(item, at, tolerance)) ?? holes.findLast((item) => hitHole(item, at, tolerance)) ?? gates.findLast((item) => hitGate(item, at, tolerance)) ?? walls.findLast((item) => hitWall(item, at, tolerance))
+  return found && { item: found.id }
+}
+
+/** The road with one more point, on the curve where it is nearest to `at`. */
+function withPointAt(points: RoadPoint[], at: Point): { points: RoadPoint[]; index: number } | undefined {
+  const { samples } = lineOf(points)
+  let nearest = 0
+  for (let i = 1; i < samples.length; i++) if (distance(at, samples[i]) < distance(at, samples[nearest])) nearest = i
+  let index = 1
+  for (let end = stepsOf(points[0], points[1]); end < nearest && index < points.length - 1; index++) end += stepsOf(points[index], points[index + 1])
+  const point = inside(samples[nearest])
+  if (same(point, points[index - 1]) || same(point, points[index])) return
+  // The height of the curve there, so the road keeps its shape
+  return { points: points.toSpliced(index, 0, withHeight(point, Math.round(heightAt(points, alongOf(samples)[nearest]) * 100) / 100)), index }
+}
+
+/** Why these roads are too much, or nothing. */
+function tooMuch(roads: readonly { points: readonly RoadPoint[] }[]): string | undefined {
+  if (roads.length > LIMITS.roads) return `No more than ${LIMITS.roads} roads`
+  let count = 0
+  let length = 0
+  for (const { points } of roads) {
+    if (points.length > LIMITS.roadPoints) return `No more than ${LIMITS.roadPoints} points in one road`
+    count += points.length
+    for (let i = 1; i < points.length; i++) length += distance(points[i], points[i - 1])
+  }
+  if (count > LIMITS.allPoints) return `No more than ${LIMITS.allPoints} points in the map`
+  if (length > LIMITS.length) return `Roads can be ${LIMITS.length} m long together`
+}
+
+export const emptyMap = (): MapFile => ({ version: 1, id: crypto.randomUUID(), gates: [], roads: [], objects: [], walls: [], holes: [] })
+
+/** A map with no grass has no grass field, so it is saved byte for byte as a map from before the grass. */
+const withGrass = ({ grass: _, ...map }: MapFile, grass: Grass[]): MapFile => (grass.length ? { ...map, grass } : map)
+const clampRadius = (radius: number) => Math.min(BRUSH_RADIUS.max, Math.max(BRUSH_RADIUS.min, radius))
+
+export function createEditor(start: MapFile = emptyMap(), random: () => number = Math.random) {
+  let map = start
+  let selection: Selection | undefined
+  let tool: Tool = 'select'
+  let kind = 'Tree_Pine'
+  let holeKind = 'Road_Pothole'
+  let wallKind = 'Wall_Stone'
+  let draft: readonly Point[] = []
+  const kindsOf = (group: Asset['group']) => GROUPS.find((item) => item.group === group)?.kinds ?? []
+  const off = new Set<string>() // kinds taken out of the brush mix
+  let brush: Brush = { group: 'tree', kinds: kindsOf('tree'), radius: 8, density: 'normal' }
+  // Grass has its own step. Without both it is the object eraser.
+  let stroke: { before: MapFile; at: Point; radius: number; paint?: ReturnType<typeof createStroke>; grass?: ReturnType<typeof createGrassStroke> } | undefined
+  let randomOn = false
+  let scatterGroup: Asset['group'] = 'tree'
+  let rolled = brush // used only with Random on
+  const painting = () => (randomOn ? rolled : brush)
+  let grassBrush: GrassBrush = { kind: 'Field_Low', radius: 8 }
+  let rolledGrass = grassBrush // used only with Random on
+  const grassPainting = () => (randomOn ? rolledGrass : grassBrush)
+  const reroll = () => {
+    if (randomOn) rolled = rollBrush(brush, random)
+  }
+  // Only for the Grass tool: the other tools keep their random numbers
+  const rerollGrass = () => {
+    if (randomOn && tool === 'grass') rolledGrass = rollGrass(random)
+  }
+  let notice = ''
+  let past: MapFile[] = []
+  let future: MapFile[] = []
+  let drag: { before: MapFile; selection: Selection } | undefined
+  let last: { at: Point; time: number } | undefined
+
+  const listeners = new Set<() => void>()
+  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), draft, notice, canUndo: past.length > 0 || draft.length > 0, canRedo: future.length > 0 && !draft.length })
+  let state = snapshot()
+  const emit = () => {
+    state = snapshot()
+    for (const listener of listeners) listener()
+  }
+
+  const remember = (before: MapFile) => {
+    past = [...past, before].slice(-MAX_STEPS)
+    future = []
+  }
+  const change = (patch: Partial<MapFile>) => {
+    remember(map)
+    map = { ...map, ...patch }
+  }
+  const withRoad = (id: string, patch: Partial<Road>) => map.roads.map((road) => (road.id === id ? { ...road, ...patch } : road))
+  const selectedRoad = () => map.roads.find((road) => road.id === selection?.road)
+
+  /** Where the dragged thing is, as one comparable text. */
+  const spot = (of: MapFile, { road, point, item }: Selection) => {
+    if (item === undefined) return String(of.roads.find((other) => other.id === road)?.points[point ?? -1])
+    const found = findItem(of, item)
+    return found && `${found.value.x} ${found.value.z} ${found.value.turn}`
+  }
+
+  /** One move of the brush or the eraser. */
+  const paintTo = (where: Point) => {
+    if (!stroke) return
+    const at = inside(where), from = stroke.at
+    stroke.at = at
+    if (stroke.grass) {
+      const { grass, full } = stroke.grass(from, at)
+      const text = full ? `No more than ${LIMITS.grass} grass squares` : ''
+      if (!grass && text === notice) return
+      notice = text
+      if (grass) map = withGrass(map, grass)
+    } else if (!stroke.paint) {
+      const { radius } = stroke
+      const objects = map.objects.filter((item) => ASSETS.get(item.asset)?.group !== brush.group || distanceToSegment([item.x, item.z], from, at) > radius)
+      if (objects.length === map.objects.length) return
+      map = { ...map, objects }
+    } else {
+      const room = LIMITS.objects - map.objects.length
+      const added = stroke.paint(from, at, room)
+      const full = added.length >= room ? `No more than ${LIMITS.objects} objects` : ''
+      if (!added.length && full === notice) return
+      notice = full
+      if (added.length) map = { ...map, objects: map.objects.concat(added) }
+    }
+    emit()
+  }
+
+  const endStroke = () => {
+    if (!stroke) return
+    const { before, grass } = stroke
+    stroke = undefined
+    if (map !== before) remember(before)
+    if (grass) rerollGrass()
+    else reroll()
+    emit()
+  }
+
+  const endDrag = () => {
+    endStroke()
+    if (!drag) return
+    const { before, selection } = drag
+    drag = undefined
+    if (spot(before, selection) === spot(map, selection)) map = before
+    else if (map !== before) remember(before)
+    emit()
+  }
+
+  const roadLines = () => map.roads.map(({ width, points }) => ({ half: width / 2, line: lineOf(points) }))
+  const holeFits = (hole: Hole) => {
+    const size = HOLES.get(hole.asset)
+    return size !== undefined && holeOnRoad(hole, size, roadLines())
+  }
+  const HOLE_OFF = 'A hole must be fully on one road'
+
+  /** The map with this object, hole, gate or wall in place of the one with its id. */
+  const replaced = (next: MapObject | Hole | Gate | Wall): MapFile => {
+    const found = findItem(map, next.id)
+    if (!found) return map
+    const { index } = found
+    if ('pieces' in next) return { ...map, walls: map.walls.with(index, next) }
+    if ('scale' in next) return { ...map, objects: map.objects.with(index, next) }
+    if ('height' in next) return { ...map, gates: map.gates.with(index, next) }
+    return { ...map, holes: map.holes.with(index, next) }
+  }
+
+  /** Whether one more wall piece is allowed; if not, the notice says why. */
+  const roomForPiece = (wall?: Wall) => {
+    if (wall && wall.pieces.length >= LIMITS.wallPieces) notice = `No more than ${LIMITS.wallPieces} pieces in one wall`
+    else if (map.walls.reduce((sum, { pieces }) => sum + pieces.length, 0) >= LIMITS.allPieces) notice = `No more than ${LIMITS.allPieces} wall pieces in the map`
+    else return true
+    return false
+  }
+  const selectedWall = () => map.walls.find((wall) => wall.id === selection?.item)
+  /** One button of the selected wall: one undo step. */
+  const changeWall = (build: (wall: Wall) => Wall | undefined) => {
+    endDrag()
+    const wall = selectedWall()
+    if (!wall) return
+    notice = ''
+    const next = build(wall)
+    if (next) change(replaced(next))
+    emit()
+  }
+
+  /** One click of the Object tool with Random on. */
+  const scatter = (at: Point) => {
+    const room = LIMITS.objects - map.objects.length
+    if (room <= 0) return void (notice = `No more than ${LIMITS.objects} objects`)
+    const ranges = RANDOM_RANGES[scatterGroup]
+    const radius = between(ranges.radius, random)
+    const count = Math.min(between(ranges.count, random), room)
+    const paint = createStroke(map, { group: scatterGroup, kinds: kindsOf(scatterGroup), radius, density: 'normal' }, random)
+    const added: MapObject[] = []
+    // A small circle gets few tries in one go
+    for (let i = 0; i < 10 && added.length < count; i++) added.push(...paint(at, at, count - added.length))
+    if (!added.length) notice = 'No room for objects here'
+    else change({ objects: map.objects.concat(added) })
+  }
+
+  /** One click of the Wall tool with Random on. */
+  const scatterWall = (at: Point) => {
+    const used = map.walls.reduce((sum, { pieces }) => sum + pieces.length, 0)
+    const road = nearestRoad(map.roads, at)
+    if (LIMITS.allPieces - used < WALL_PIECES[0]) notice = `No more than ${LIMITS.allPieces} wall pieces in the map`
+    else if (!road || road.away > WALL_REACH) notice = 'Click closer to a road'
+    else {
+      const wall = randomWall(map, at, LIMITS.allPieces - used, random)
+      if (!wall) notice = 'No room for a wall here'
+      else {
+        change({ walls: [...map.walls, wall] })
+        selection = { item: wall.id }
+      }
+    }
+  }
+
+  /** One click of the Object, Hole, Gate or Wall tool. */
+  const place = (at: Point, tolerance: number) => {
+    const [x, z] = at
+    notice = ''
+    if (tool === 'object' && randomOn) scatter(at)
+    else if (tool === 'object') {
+      if (map.objects.length >= LIMITS.objects) notice = `No more than ${LIMITS.objects} objects`
+      else change({ objects: [...map.objects, newObject(kind, at, random)] })
+    } else if (tool === 'hole' && randomOn) {
+      const added = randomHoles(map, at, random)
+      if (map.holes.length >= LIMITS.holes) notice = `No more than ${LIMITS.holes} holes`
+      else if (!added.length) notice = HOLE_OFF
+      else change({ holes: [...map.holes, ...added] })
+    } else if (tool === 'hole') {
+      // The road on top first; its direction is the turn of the hole
+      const hole = roadsAt(map.roads, at)
+        .map((road): Hole => ({ id: crypto.randomUUID(), asset: holeKind, x, z, turn: turnOfRoad(road.points, at) }))
+        .find(holeFits)
+      if (map.holes.length >= LIMITS.holes) notice = `No more than ${LIMITS.holes} holes`
+      else if (!hole) notice = HOLE_OFF
+      else change({ holes: [...map.holes, hole] })
+    } else if (tool === 'wall') {
+      if (map.walls.length >= LIMITS.walls) notice = `No more than ${LIMITS.walls} walls`
+      else if (randomOn) scatterWall(at)
+      else if (roomForPiece()) {
+        const id = crypto.randomUUID()
+        change({ walls: [...map.walls, { id, asset: wallKind, x, z, turn: 0, pieces: [nextStraight(wallKind, [])] }] })
+        selection = { item: id }
+      }
+    } else if (map.gates.length >= 2) notice = 'A map has 0 or 2 gates'
+    else {
+      const snap = gateSnap(map.roads, at, tolerance, map.gates.length)
+      // The width is from the road the gate stands on: after a snap, the road that was snapped to
+      const road = snap ? map.roads.findLast((other) => {
+        const own = gateSnap([other], at, tolerance)
+        return own?.x === snap.x && own.z === snap.z
+      }) : roadsAt(map.roads, at)[0]
+      const width = road?.width ?? WIDTHS.asphalt
+      const spot = snap ?? { x, z, turn: road ? turnOfRoad(road.points, at) : 0 }
+      change({ gates: [...map.gates, { id: crypto.randomUUID(), ...spot, height: 0, width }] })
+    }
+    emit()
+  }
+
+  /** Drags the selected object, hole, gate or wall. */
+  const dragItem = (id: string, [x, z]: Point, tolerance: number) => {
+    const found = findItem(map, id)
+    if (!found) return
+    notice = ''
+    if (found.kind === 'object' || found.kind === 'wall') map = replaced({ ...found.value, x, z })
+    else if (found.kind === 'hole') {
+      // Off a road the hole stays at the last good place
+      const next = { ...found.value, x, z }
+      if (holeFits(next)) map = replaced(next)
+      else notice = HOLE_OFF
+    } else {
+      const before = drag && findItem(drag.before, id)
+      map = replaced({ ...found.value, ...(gateSnap(map.roads, [x, z], tolerance, found.index) ?? { x, z, turn: before?.value.turn ?? found.value.turn }) })
+    }
+    emit()
+  }
+
+  const finish = () => {
+    if (!draft.length || !isRoadTool(tool)) return
+    if (draft.length >= 2) {
+      const id = crypto.randomUUID()
+      change({ roads: [...map.roads, { id, surface: tool, width: WIDTHS[tool], points: [...draft] }] })
+      selection = { road: id }
+    }
+    draft = []
+    emit()
+  }
+
+  const removeDraftPoint = () => {
+    draft = draft.slice(0, -1)
+    notice = ''
+    emit()
+  }
+
+  const addDraftPoint = (at: Point, tolerance: number) => {
+    const end = draft.at(-1)
+    if (end && distance(end, at) <= tolerance) return
+    const next = [...draft, at]
+    notice = tooMuch([...map.roads, { points: next }]) ?? ''
+    if (!notice) {
+      draft = next
+      selection = undefined
+    }
+    emit()
+  }
+
+  const insertPoint = (id: string, at: Point) => {
+    const road = map.roads.find((item) => item.id === id)
+    const added = road && withPointAt(road.points, at)
+    if (!added) return
+    const roads = withRoad(id, { points: added.points })
+    notice = tooMuch(roads) ?? ''
+    if (!notice) {
+      change({ roads })
+      selection = { road: id, point: added.index }
+    }
+    emit()
+  }
+
+  /** After undo or redo a point number can mean another point, so it stays only with the same points. */
+  const restore = (next: MapFile) => {
+    const before = selectedRoad()
+    map = next
+    const after = selectedRoad()
+    if (selection?.item !== undefined) {
+      if (!findItem(map, selection.item)) selection = undefined
+    } else if (!after) selection = undefined
+    else if (after.points !== before?.points) selection = { road: after.id }
+    notice = ''
+    emit()
+  }
+
+  return {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+    getSnapshot: () => state,
+
+    setTool: (next: Tool) => {
+      endDrag()
+      finish()
+      tool = next
+      rerollGrass()
+      if (next !== 'select') selection = undefined
+      last = undefined
+      notice = ''
+      emit()
+    },
+    setKind: (next: string) => {
+      if (!ASSETS.has(next) && !shapesOf(next).length) return
+      kind = next
+      emit()
+    },
+    setBrush: (patch: { group?: Asset['group']; radius?: number; density?: Density }) => {
+      endDrag()
+      const { group = brush.group, radius = brush.radius, density = brush.density } = patch
+      if (!Number.isFinite(radius)) return
+      const before = brush.group
+      brush = { group, density, radius: clampRadius(radius), kinds: kindsOf(group).filter((name) => !off.has(name)) }
+      if (group !== before) reroll()
+      emit()
+    },
+    /** Takes a kind out of the mix or back in. The last one stays. */
+    toggleKind: (name: string) => {
+      endDrag()
+      if (!kindsOf(brush.group).includes(name) || (brush.kinds.length === 1 && brush.kinds[0] === name)) return
+      if (!off.delete(name)) off.add(name)
+      brush = { ...brush, kinds: kindsOf(brush.group).filter((other) => !off.has(other)) }
+      reroll()
+      emit()
+    },
+    setGrass: (patch: Partial<GrassBrush>) => {
+      endDrag()
+      const { kind = grassBrush.kind, radius = grassBrush.radius } = patch
+      if (!Number.isFinite(radius)) return
+      grassBrush = { kind, radius: clampRadius(radius) }
+      emit()
+    },
+    setRandom: (next: boolean) => {
+      endDrag()
+      randomOn = next
+      reroll()
+      rerollGrass()
+      notice = ''
+      emit()
+    },
+    setScatterGroup: (next: Asset['group']) => {
+      scatterGroup = next
+      emit()
+    },
+    paintTo,
+    /** True while a drag or a stroke changes the map. */
+    isDragging: () => drag !== undefined || stroke !== undefined,
+
+    /** Another map as one undo step, so the old one can come back. */
+    replaceMap: (next: MapFile) => {
+      endDrag()
+      finish()
+      // Not change(): it would keep a field of the old map that the new one does not have, such as grass
+      remember(map)
+      map = next
+      selection = undefined
+      last = undefined
+      notice = ''
+      emit()
+    },
+    newMap: function () {
+      this.replaceMap(emptyMap())
+    },
+
+    /** Selects a road, object, hole, gate or wall by its id. Another id changes nothing. */
+    select: (id: string) => {
+      const next: Selection | undefined = findItem(map, id) ? { item: id } : map.roads.some((road) => road.id === id) ? { road: id } : undefined
+      if (!next) return
+      endDrag()
+      finish()
+      tool = 'select'
+      selection = next
+      last = undefined
+      notice = ''
+      emit()
+    },
+    setWallKind: (next: string) => {
+      if (!WALL_KINDS.has(next)) return
+      wallKind = next
+      emit()
+    },
+    addPiece: (piece: 'Straight' | 'Curve_Left' | 'Curve_Right') =>
+      changeWall((wall) => (roomForPiece(wall) ? { ...wall, pieces: [...wall.pieces, piece === 'Straight' ? nextStraight(wall.asset, wall.pieces) : piece] } : undefined)),
+    removePiece: () => changeWall((wall) => (wall.pieces.length > 1 ? { ...wall, pieces: wall.pieces.slice(0, -1) } : undefined)),
+    otherSide: () =>
+      changeWall((wall) => {
+        const next = otherSide(wall)
+        // The file cannot hold a start past the limit: such a map could not be opened again
+        if (Math.max(Math.abs(next.x), Math.abs(next.z)) <= LIMITS.coordinate) return next
+        notice = `The other end is more than ${LIMITS.coordinate} m from 0`
+      }),
+    setHoleKind: (next: string) => {
+      if (!HOLES.has(next)) return
+      holeKind = next
+      emit()
+    },
+
+    /** A main button press. `tolerance` is the hit size in metres. */
+    press: (where: Point, tolerance: number, time: number, erase = false): 'point' | 'item' | 'empty' | 'done' | 'stroke' => {
+      endDrag()
+      if (tool === 'scale' || tool === 'picture') return 'done'
+      const at = inside(where)
+      if (tool === 'brush') {
+        notice = ''
+        stroke = { before: map, at, radius: painting().radius, paint: erase ? undefined : createStroke(map, painting(), random) }
+        paintTo(at)
+        emit()
+        return 'stroke'
+      }
+      if (tool === 'grass') {
+        notice = ''
+        stroke = { before: map, at, radius: grassPainting().radius, grass: createGrassStroke(map, grassPainting(), erase, random) }
+        paintTo(at)
+        emit()
+        return 'stroke'
+      }
+      const double = last !== undefined && time - last.time < DOUBLE_MS && distance(at, last.at) <= tolerance
+      // A placing tool keeps the last click, so a triple click places one thing too
+      last = double && (tool === 'select' || isRoadTool(tool)) ? undefined : { at, time }
+      if (isRoadTool(tool)) {
+        if (double) finish()
+        else addDraftPoint(at, tolerance)
+        return 'done'
+      }
+      if (tool !== 'select') {
+        if (!double) place(at, tolerance)
+        return 'done'
+      }
+      const hit = hitTest(map, selection, where, tolerance)
+      if (double && hit?.road !== undefined && hit.point === undefined && hit.road === selection?.road) {
+        insertPoint(hit.road, where)
+        return 'done'
+      }
+      selection = hit
+      notice = ''
+      emit()
+      return !hit ? 'empty' : hit.item !== undefined ? 'item' : hit.point === undefined ? 'done' : 'point'
+    },
+
+    /** Moves the selected point, object, hole, gate or wall; all moves until endDrag are one undo step. `tolerance` is for the gate snap. */
+    dragTo: (place: Point, tolerance = 0) => {
+      if (selection?.item === undefined && selection?.point === undefined) return
+      drag ??= { before: map, selection }
+      if (drag.selection.item !== undefined) return dragItem(drag.selection.item, inside(place), tolerance)
+      const { road: id, point } = drag.selection
+      if (id === undefined || point === undefined) return
+      const road = map.roads.find((item) => item.id === id)
+      const to = inside(place)
+      if (!road || [road.points[point - 1], road.points[point + 1]].some((other) => other && same(other, to))) return
+      const roads = withRoad(id, { points: road.points.with(point, withHeight(to, heightOf(road.points[point]))) })
+      notice = tooMuch(roads) ?? ''
+      if (!notice) map = { ...map, roads }
+      emit()
+    },
+    endDrag,
+    finish,
+    removeDraftPoint,
+
+    escape: () => {
+      if (stroke) {
+        map = stroke.before
+        stroke = undefined
+        notice = ''
+        return emit()
+      }
+      endDrag()
+      if (draft.length) draft = []
+      else selection = undefined
+      notice = ''
+      emit()
+    },
+
+    remove: () => {
+      endDrag()
+      if (draft.length) return removeDraftPoint()
+      if (selection?.item !== undefined) {
+        const id = selection.item
+        const keep = (item: { id: string }) => item.id !== id
+        // The second gate becomes the first: the way out turns into a way in
+        const gates = map.gates.length === 2 && map.gates[0].id === id ? [turnBack(map.gates[1])] : map.gates.filter(keep)
+        change({ objects: map.objects.filter(keep), holes: map.holes.filter(keep), gates, walls: map.walls.filter(keep) })
+        selection = undefined
+        return emit()
+      }
+      const road = selectedRoad()
+      if (!road) return
+      // The two neighbours of the removed point can be the same place
+      const points = selection?.point === undefined ? [] : road.points.toSpliced(selection.point, 1).filter((p, i, all) => i === 0 || !same(p, all[i - 1]))
+      if (points.length < 2) {
+        change({ roads: map.roads.filter((item) => item !== road) })
+        selection = undefined
+      } else {
+        change({ roads: withRoad(road.id, { points }) })
+        selection = { road: road.id }
+      }
+      emit()
+    },
+
+    /** The first gate becomes the second and both turn around: one undo step. */
+    swapGates: () => {
+      endDrag()
+      if (map.gates.length !== 2) return
+      notice = ''
+      change({ gates: [turnBack(map.gates[1]), turnBack(map.gates[0])] })
+      emit()
+    },
+
+    /** Changes the surface or width of the selected road. */
+    setRoad: (patch: { surface?: Surface; width?: number }) => {
+      endDrag()
+      const road = selectedRoad()
+      if (!road) return
+      const { surface = road.surface, width = road.width } = patch
+      notice = width > 0 && width <= LIMITS.width ? '' : `Width must be above 0 and ${LIMITS.width} or less`
+      if (notice || (surface === road.surface && width === road.width)) return emit()
+      change({ roads: withRoad(road.id, { surface, width }) })
+      emit()
+    },
+
+    /** The height of the selected road point: one undo step. A value that is not allowed is refused. */
+    setHeight: (height: number) => {
+      endDrag()
+      const road = selectedRoad()
+      const index = selection?.point
+      if (!road || index === undefined) return
+      notice = height >= 0 && height <= LIMITS.height ? '' : `Height must be from 0 to ${LIMITS.height}`
+      if (notice || height === heightOf(road.points[index])) return emit()
+      change({ roads: withRoad(road.id, { points: road.points.with(index, withHeight(road.points[index], height)) }) })
+      emit()
+    },
+
+    /** The selected asphalt road goes to the end or the start of the list, so over or under the others: one undo step. */
+    moveRoad: (to: 'over' | 'under') => {
+      endDrag()
+      const road = selectedRoad()
+      if (road?.surface !== 'asphalt' || road === map.roads.at(to === 'over' ? -1 : 0)) return
+      const others = map.roads.filter((item) => item !== road)
+      notice = ''
+      change({ roads: to === 'over' ? [...others, road] : [road, ...others] })
+      emit()
+    },
+
+    /** Changes the selected object, hole, gate or wall: one undo step. A value that is not allowed is refused. */
+    setItem: (patch: ItemPatch) => {
+      endDrag()
+      const found = selection?.item === undefined ? undefined : findItem(map, selection.item)
+      if (!found) return
+      const { turn = found.value.turn } = patch
+      let next: MapObject | Hole | Gate | Wall | undefined
+      let refused = ''
+      if (!Number.isFinite(turn)) return
+      if (found.kind === 'object') {
+        const { asset = found.value.asset, scale = found.value.scale, seed = found.value.seed } = patch
+        const limits = ASSETS.get(asset)
+        // A file may hold a larger seed, so only a new one has the upper limit
+        if (!limits || (patch.seed !== undefined && !(Number.isInteger(seed) && seed >= 0 && seed < SEEDS))) return
+        if (scale >= limits.minScale && scale <= limits.maxScale) next = { ...found.value, asset, turn, scale, seed }
+        else refused = `Scale must be from ${limits.minScale} to ${limits.maxScale}`
+      } else if (found.kind === 'wall') {
+        const { asset = found.value.asset } = patch
+        if (!WALL_KINDS.has(asset)) return
+        next = { ...(asset === found.value.asset ? found.value : withKind(found.value, asset)), turn }
+      } else if (found.kind === 'hole') {
+        const hole = { ...found.value, asset: patch.asset ?? found.value.asset, turn }
+        if (holeFits(hole)) next = hole
+        else refused = HOLE_OFF
+      } else {
+        const { width = found.value.width } = patch
+        if (width > 0 && width <= LIMITS.width) next = { ...found.value, turn, width }
+        else refused = `Width must be above 0 and ${LIMITS.width} or less`
+      }
+      notice = refused
+      // The spread keeps the field order, so equal values give equal text
+      if (next && JSON.stringify(next) !== JSON.stringify(found.value)) change(replaced(next))
+      emit()
+    },
+    /** Another seed for the selected object. */
+    newLook: function () {
+      const found = selection?.item === undefined ? undefined : findItem(map, selection.item)
+      if (found?.kind !== 'object') return
+      this.setItem({ seed: (found.value.seed + 1 + Math.floor(random() * (SEEDS - 1))) % SEEDS })
+    },
+
+    undo: () => {
+      endDrag()
+      if (draft.length) return removeDraftPoint()
+      const previous = past.at(-1)
+      if (!previous) return
+      past = past.slice(0, -1)
+      future = [...future, map]
+      restore(previous)
+    },
+
+    redo: () => {
+      endDrag()
+      const next = future.at(-1)
+      if (!next || draft.length) return
+      future = future.slice(0, -1)
+      past = [...past, map]
+      restore(next)
+    },
+  }
+}

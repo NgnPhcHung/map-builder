@@ -1,0 +1,78 @@
+// The height of a road along its flat curve: a monotone cubic through the heights of its points. The game has the same.
+import { alongOf, lineOf, stepsOf } from './curve.ts'
+import type { RoadPoint } from './curve.ts'
+
+// at: metres along the road to each point. slopes: rise per metre at each point. steepest: rise per metre
+type Profile = { at: number[]; heights: number[]; slopes: number[]; steepest: number }
+
+export const heightOf = ([, , height = 0]: RoadPoint): number => height
+
+/** The point with this height. A height 0 is not written. */
+export const withHeight = ([x, z]: RoadPoint, height: number): RoadPoint => (height ? [x, z, height] : [x, z])
+
+export const hasHeights = (points: readonly RoadPoint[]): boolean => points.some((point) => heightOf(point) > 0)
+
+const profiles = new WeakMap<readonly RoadPoint[], Profile>()
+
+/** Calculated once for each points array, as lineOf. */
+function profileOf(points: RoadPoint[]): Profile {
+  const known = profiles.get(points)
+  if (known) return known
+  const { samples } = lineOf(points)
+  const at = points.length ? [0] : []
+  const along = alongOf(samples)
+  let sample = 0
+  for (let i = 1; i < points.length; i++) at.push(along[(sample += stepsOf(points[i - 1], points[i]))])
+
+  const heights = points.map(heightOf)
+  const rises = at.slice(1).map((end, i) => (end - at[i] >= 1e-6 ? (heights[i + 1] - heights[i]) / (end - at[i]) : 0))
+  const slopes = heights.map((_, i) => {
+    const a = rises[i - 1], b = rises[i]
+    if (a === undefined || b === undefined || a * b <= 0) return 0
+    const l = at[i] - at[i - 1], r = at[i + 1] - at[i]
+    return (3 * (l + r)) / ((2 * r + l) / a + (r + 2 * l) / b)
+  })
+
+  // In a part the slope is a parabola in t: it is largest at an end or at its turning point
+  let steepest = 0
+  rises.forEach((rise, i) => {
+    const m0 = slopes[i], m1 = slopes[i + 1]
+    const square = 3 * (m0 + m1 - 2 * rise), linear = 2 * (3 * rise - 2 * m0 - m1)
+    const turn = -linear / (2 * square)
+    for (const t of turn > 0 && turn < 1 ? [0, 1, turn] : [0, 1]) steepest = Math.max(steepest, Math.abs((square * t + linear) * t + m0))
+  })
+
+  const profile = { at, heights, slopes, steepest }
+  profiles.set(points, profile)
+  return profile
+}
+
+/** The height `at` metres along the road. Before and after it, the height of its end. */
+export function heightAt(points: RoadPoint[], metres: number): number {
+  const { at, heights, slopes } = profileOf(points)
+  if (at.length < 2) return heights[0] ?? 0
+  let low = 0
+  let high = at.length - 2
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (at[middle] <= metres) low = middle
+    else high = middle - 1
+  }
+  const length = at[low + 1] - at[low]
+  const t = length > 0 ? Math.min(Math.max((metres - at[low]) / length, 0), 1) : 0
+  return heights[low] * (1 + 2 * t) * (1 - t) ** 2 + slopes[low] * length * t * (1 - t) ** 2 + heights[low + 1] * t ** 2 * (3 - 2 * t) + slopes[low + 1] * length * t ** 2 * (t - 1)
+}
+
+/** The steepest slope up or down, as rise per metre. */
+export const steepestOf = (points: RoadPoint[]): number => (hasHeights(points) ? profileOf(points).steepest : 0)
+
+/** The steepest slope for people: percent, rounded up to 0.1, so a slope over a limit never reads as the limit. */
+export const percentOf = (points: RoadPoint[]): number => Math.ceil(steepestOf(points) * 1000 - 1e-6) / 10
+
+/** The parts with a height above 0 at one end or both, in metres along the road. */
+export function raisedOf(points: RoadPoint[]): { from: number; to: number }[] {
+  // A flat road needs no curve here
+  if (!hasHeights(points)) return []
+  const { at, heights } = profileOf(points)
+  return at.slice(1).flatMap((to, i) => (heights[i] > 0 || heights[i + 1] > 0 ? [{ from: at[i], to }] : []))
+}

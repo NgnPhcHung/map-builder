@@ -1,0 +1,99 @@
+{
+  "description": "Road height cases shared by the editor and the game. points are as in a map file: [x, z] or [x, z, height] in metres, no height is 0. The distance s of a point is the sum of straight lines between samples of the curve of curve-points.json up to that point: for each part between two points take max(16, ceil(straight distance / 0.5)) equal steps of the curve parameter t, the same measure as the lengths in bridge-heights.json. The height is a monotone cubic through (s_i, h_i). With d_i = (h_{i+1} - h_i) / (s_{i+1} - s_i), the slope m is 0 at both ends of the road. At an inner point i, with l = s_i - s_{i-1}, r = s_{i+1} - s_i, a = d_{i-1}, b = d_i: m_i = 0 if a b <= 0, else 3 (l + r) / ((2r + l) / a + (r + 2l) / b). Between two points, with L = s_{i+1} - s_i and t = (s - s_i) / L: h = h_i (1 + 2t) (1 - t)^2 + m_i L t (1 - t)^2 + h_{i+1} t^2 (3 - 2t) + m_{i+1} L t^2 (t - 1). So the road goes through every height, never past it, and a part between two points at 0 is 0. A part shorter than 0.000001 m has rise 0 (d_i = 0). heights: the height of the road at distance at from its first point. steepest is the largest slope of the road up or down, in percent: in each part the slope is a parabola in t, so look at t = 0, t = 1 and its turning point. heightTolerance is in metres, steepestTolerance in percent.",
+  "heightTolerance": 0.002,
+  "steepestTolerance": 0.01,
+  "roads": [
+    {
+      "name": "a hill in a bend",
+      "points": [[-80, 0], [-30, 0, 2], [0, 20, 6], [10, 70, 3], [60, 80]],
+      "steepest": 15.015,
+      "heights": [
+        { "at": 0, "height": 0 },
+        { "at": 12.558, "height": 0.1719 },
+        { "at": 25.116, "height": 0.625 },
+        { "at": 40.185, "height": 1.408 },
+        { "at": 50.231, "height": 2 },
+        { "at": 59.423, "height": 2.9338 },
+        { "at": 68.614, "height": 4.2744 },
+        { "at": 79.644, "height": 5.6543 },
+        { "at": 86.997, "height": 6 },
+        { "at": 99.97, "height": 5.672 },
+        { "at": 112.944, "height": 4.8753 },
+        { "at": 128.511, "height": 3.6963 },
+        { "at": 138.89, "height": 3 },
+        { "at": 151.843, "height": 2.1097 },
+        { "at": 164.797, "height": 1.1253 },
+        { "at": 180.341, "height": 0.2161 },
+        { "at": 190.704, "height": 0 }
+      ]
+    },
+    {
+      "name": "a steady climb over unequal parts",
+      "points": [[0, 0], [40, 0, 2], [140, 0, 12], [200, 0, 15]],
+      "steepest": 11.788,
+      "heights": [
+        { "at": 0, "height": 0 },
+        { "at": 10, "height": 0.1932 },
+        { "at": 20, "height": 0.6818 },
+        { "at": 32, "height": 1.4662 },
+        { "at": 40, "height": 2 },
+        { "at": 65, "height": 4.1533 },
+        { "at": 90, "height": 6.9846 },
+        { "at": 120, "height": 10.3334 },
+        { "at": 140, "height": 12 },
+        { "at": 155, "height": 13.016 },
+        { "at": 170, "height": 13.9865 },
+        { "at": 188, "height": 14.8125 },
+        { "at": 200, "height": 15 }
+      ]
+    },
+    {
+      "name": "a two point road",
+      "points": [[0, 0, 2], [60, 80, 8]],
+      "steepest": 9,
+      "heights": [
+        { "at": 0, "height": 2 },
+        { "at": 25, "height": 2.9375 },
+        { "at": 50, "height": 5 },
+        { "at": 80, "height": 7.376 },
+        { "at": 100, "height": 8 }
+      ]
+    },
+    {
+      "name": "two points at equal height above 0",
+      "points": [[0, 0], [50, 0, 5], [150, 0, 5], [200, 0]],
+      "steepest": 15,
+      "heights": [
+        { "at": 0, "height": 0 },
+        { "at": 12.5, "height": 0.7813 },
+        { "at": 25, "height": 2.5 },
+        { "at": 40, "height": 4.48 },
+        { "at": 50, "height": 5 },
+        { "at": 75, "height": 5 },
+        { "at": 100, "height": 5 },
+        { "at": 130, "height": 5 },
+        { "at": 150, "height": 5 },
+        { "at": 162.5, "height": 4.2187 },
+        { "at": 175, "height": 2.5 },
+        { "at": 190, "height": 0.52 },
+        { "at": 200, "height": 0 }
+      ]
+    },
+    {
+      "name": "one height at an end",
+      "points": [[0, 0, 3], [0, 40], [0, 100]],
+      "steepest": 11.25,
+      "heights": [
+        { "at": 0, "height": 3 },
+        { "at": 10, "height": 2.5313 },
+        { "at": 20, "height": 1.5 },
+        { "at": 32, "height": 0.312 },
+        { "at": 40, "height": 0 },
+        { "at": 55, "height": 0 },
+        { "at": 70, "height": 0 },
+        { "at": 88, "height": 0 },
+        { "at": 100, "height": 0 }
+      ]
+    }
+  ]
+}

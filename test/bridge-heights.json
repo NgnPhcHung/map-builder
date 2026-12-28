@@ -1,0 +1,71 @@
+{
+  "description": "Bridge cases shared by the editor and the game. roads are as in a map file: width and points [x, z] in metres, the curve as in curve-points.json. A road later in the list goes over. bridges: from and to are the ends of the flat top, in metres along the middle line of road from its first point; ramp is the length before from and after to; height is the top of the road above the ground. A length is the sum of straight lines between samples of the curve, one sample each 0.5 m or less: for each part between two points take max(16, ceil(straight distance / 0.5)) equal steps of the curve parameter t. On a bend two samples can be a little over 0.5 m apart, which changes a length by less than 1 mm. length is the whole length of the road of the bridge. heights: the height of that road at distance at along it. In a ramp, d metres from its foot, with b = 32 and g = height / (ramp - b): up to b it is g d^2 / (2 b), then g (d - b / 2), in the last b metres height - g (ramp - d)^2 / (2 b). Outside the ramps and the top it is 0. tolerance is for length, from, to and ramp: 0.05 m leaves room for another way of sampling, because samples from 0.5 to 2 m apart differ by less than 1 mm on the curved case. heightTolerance is 0.01 m: 0.05 m along a slope of 8 % changes a height by 0.004 m.",
+  "tolerance": 0.05,
+  "heightTolerance": 0.01,
+  "cases": [
+    {
+      "name": "two straight roads cross",
+      "roads": [
+        { "id": "r1", "surface": "asphalt", "width": 10.6, "points": [[-150, 0], [150, 0]] },
+        { "id": "r2", "surface": "asphalt", "width": 10.6, "points": [[0, -150], [0, 150]] }
+      ],
+      "bridges": [{ "road": "r2", "from": 139.4, "to": 160.6, "ramp": 109.5, "height": 6.2 }],
+      "length": 300,
+      "heights": [
+        { "at": 20, "height": 0 },
+        { "at": 29.9, "height": 0 },
+        { "at": 39.9, "height": 0.125 },
+        { "at": 61.9, "height": 1.28 },
+        { "at": 84.65, "height": 3.1 },
+        { "at": 129.4, "height": 6.075 },
+        { "at": 139.4, "height": 6.2 },
+        { "at": 150, "height": 6.2 },
+        { "at": 160.6, "height": 6.2 },
+        { "at": 170.6, "height": 6.075 },
+        { "at": 215.35, "height": 3.1 },
+        { "at": 260.1, "height": 0.125 },
+        { "at": 270.1, "height": 0 },
+        { "at": 290, "height": 0 }
+      ]
+    },
+    {
+      "name": "two crossings become one long bridge",
+      "roads": [
+        { "id": "r1", "surface": "asphalt", "width": 10.6, "points": [[-50, -100], [-50, 100]] },
+        { "id": "r2", "surface": "asphalt", "width": 10.6, "points": [[50, -100], [50, 100]] },
+        { "id": "r3", "surface": "asphalt", "width": 10.6, "points": [[-200, 0], [200, 0]] }
+      ],
+      "bridges": [{ "road": "r3", "from": 139.4, "to": 260.6, "ramp": 109.5, "height": 6.2 }],
+      "length": 400,
+      "heights": [
+        { "at": 15, "height": 0 },
+        { "at": 39.9, "height": 0.125 },
+        { "at": 84.65, "height": 3.1 },
+        { "at": 150, "height": 6.2 },
+        { "at": 200, "height": 6.2 },
+        { "at": 250, "height": 6.2 },
+        { "at": 315.35, "height": 3.1 },
+        { "at": 385, "height": 0 }
+      ]
+    },
+    {
+      "name": "the upper road is curved",
+      "roads": [
+        { "id": "r1", "surface": "asphalt", "width": 10.6, "points": [[-150, 0], [150, 0]] },
+        { "id": "r2", "surface": "asphalt", "width": 10.6, "points": [[0, -180], [30, -90], [40, 0], [30, 90], [0, 180]] }
+      ],
+      "bridges": [{ "road": "r2", "from": 175.06, "to": 196.27, "ramp": 109.5, "height": 6.2 }],
+      "length": 371.333,
+      "heights": [
+        { "at": 40, "height": 0 },
+        { "at": 75.56, "height": 0.125 },
+        { "at": 97.56, "height": 1.28 },
+        { "at": 120.31, "height": 3.1 },
+        { "at": 165.06, "height": 6.075 },
+        { "at": 185.67, "height": 6.2 },
+        { "at": 251.02, "height": 3.1 },
+        { "at": 340, "height": 0 }
+      ]
+    }
+  ]
+}

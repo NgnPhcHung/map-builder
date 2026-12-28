@@ -1,0 +1,380 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createAutosave } from './autosave.ts'
+import { createBridgeFinder } from './bridge-finder.ts'
+import { fitCamera, gridStep, panBy, screenToWorld, zoomAt } from './camera.ts'
+import type { Camera } from './camera.ts'
+import type { Box, Point } from './curve.ts'
+import { draw } from './draw.ts'
+import { createEditor, inside, isPaintTool } from './editor.ts'
+import { Files } from './Files.tsx'
+import { findItem } from './items.ts'
+import { createPicture } from './picture-store.ts'
+import { PictureFields } from './PictureFields.tsx'
+import type { Place } from './picture.ts'
+import { HOUSE, KEEP_FREE } from './map-file.ts'
+import { Panel, keepFocus } from './Panel.tsx'
+import { boxOf, createChecker } from './problems.ts'
+import { Problems } from './Problems.tsx'
+import type { Storage } from './store.ts'
+
+const GARAGE: Box = {
+  minX: Math.min(HOUSE.minX, KEEP_FREE.minX),
+  maxX: Math.max(HOUSE.maxX, KEEP_FREE.maxX),
+  minZ: Math.min(HOUSE.minZ, KEEP_FREE.minZ),
+  maxZ: Math.max(HOUSE.maxZ, KEEP_FREE.maxZ),
+}
+
+const HIT = 8 // pixels around a point
+const SLOP = 3 // pixels a press may move and still be a click
+
+type Controls = { zoom: (factor: number) => void; fit: () => void; goTo: (id: string) => void; load: (file: Blob) => void }
+
+export function MapView({ storage }: { storage: Storage }) {
+  const rootRef = useRef<HTMLElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const positionRef = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLDivElement>(null)
+  const lengthRef = useRef<HTMLSpanElement>(null)
+  const controls = useRef<Controls>(null)
+  const [editor] = useState(() => createEditor(storage.start))
+  const [find] = useState(() => createBridgeFinder())
+  const [checker] = useState(() => createChecker(editor, find))
+  const { problems } = useSyncExternalStore(checker.subscribe, checker.getSnapshot)
+  const [picture] = useState(() => createPicture((blob) => createImageBitmap(blob), storage.savePicture))
+  const [saved, setSaved] = useState(storage.start ? 'Saved' : 'Autosave is on')
+
+  useEffect(() => checker.start(), [checker])
+  useEffect(() => {
+    if (storage.picture) void picture.restore(storage.picture.blob, storage.picture.kept)
+  }, [picture, storage])
+  useEffect(() => {
+    if (!storage.save) return
+    const autosave = createAutosave(editor, storage.save, setSaved)
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') autosave.flush()
+    }
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('pagehide', autosave.flush)
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('pagehide', autosave.flush)
+      autosave.stop()
+    }
+  }, [editor, storage])
+
+  // The camera lives here, not in React state: moving the map renders nothing again.
+  useEffect(() => {
+    const root = rootRef.current, canvas = canvasRef.current
+    const ctx = canvas?.getContext('2d')
+    if (!root || !canvas || !ctx) return
+    let camera: Camera = { zoom: 1, panX: 0, panY: 0 }
+    let width = 0, height = 0
+    let frame = 0
+    let mouse: { x: number; y: number } | undefined
+    // x and y: where the pointer was; a point drag has not moved until it passes SLOP
+    let drag: { id: number; x: number; y: number; point?: { from: Point; moved: boolean }; stroke?: boolean; picture?: { from: Place; angle?: number }; mark?: { moved: boolean } } | undefined
+    let space = false
+
+    const paint = () => {
+      cancelAnimationFrame(frame)
+      frame = 0
+      const dpr = window.devicePixelRatio
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const { errors, bridges } = checker.getSnapshot()
+      draw(ctx, camera, width, height, editor.getSnapshot(), mouse && inside(screenToWorld(camera, mouse.x, mouse.y)), errors, picture.getSnapshot(), bridges)
+      const metres = gridStep(camera.zoom, 80)
+      if (barRef.current) barRef.current.style.width = `${metres * camera.zoom}px`
+      if (lengthRef.current) lengthRef.current.textContent = `${metres} m`
+      showPosition()
+    }
+    const showPosition = () => {
+      if (!positionRef.current) return
+      const at = mouse && screenToWorld(camera, mouse.x, mouse.y)
+      positionRef.current.textContent = at ? `x ${at[0].toFixed(2)} m, z ${at[1].toFixed(2)} m` : 'x -, z -'
+    }
+    const repaint = () => {
+      frame ||= requestAnimationFrame(paint)
+    }
+    const show = (next: Camera) => {
+      camera = next
+      repaint()
+    }
+    const showCursor = () => {
+      canvas.style.cursor = drag && !drag.stroke ? (drag.point || drag.picture ? 'move' : 'grabbing') : space ? 'grab' : editor.getSnapshot().tool === 'picture' ? 'move' : editor.getSnapshot().tool === 'select' ? 'default' : 'crosshair'
+    }
+    const unsubscribePicture = picture.subscribe(repaint)
+    const unsubscribe = editor.subscribe(() => {
+      if (editor.getSnapshot().tool !== 'scale') picture.clearPoints()
+      showCursor()
+      repaint()
+    })
+    const unsubscribeChecker = checker.subscribe(repaint)
+    showCursor()
+    const fit = () => show(fitCamera(GARAGE, width, height))
+    const goTo = (id: string) => {
+      const box = boxOf(editor.getSnapshot().map, id)
+      // Before the box: a road without points has none, and must still be selected to delete it
+      editor.select(id)
+      if (!box) return
+      // Closer for a small thing, further out for a long road
+      const zoom = Math.min(fitCamera(box, width, height, 100).zoom, Math.max(camera.zoom, 8))
+      show({ zoom, panX: width / 2 - ((box.minX + box.maxX) / 2) * zoom, panY: height / 2 - ((box.minZ + box.maxZ) / 2) * zoom })
+    }
+    const load = (file: Blob) => {
+      const [minX, minZ] = screenToWorld(camera, 0, 0)
+      const [maxX, maxZ] = screenToWorld(camera, width, height)
+      void picture.load(file, { minX, maxX, minZ, maxZ })
+    }
+    controls.current = { zoom: (factor) => show(zoomAt(camera, width / 2, height / 2, factor)), fit, goTo, load }
+    // The angle of the mouse around the middle of the picture, on screen
+    const angleTo = ({ x, z }: Place, at: { x: number; y: number }) => Math.atan2(at.y - camera.panY - z * camera.zoom, at.x - camera.panX - x * camera.zoom)
+    const onPaste = (event: ClipboardEvent) => {
+      const file = event.clipboardData?.files[0]
+      if (!file) return
+      event.preventDefault()
+      load(file)
+    }
+    const onDragOver = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+    }
+    const onDrop = (event: DragEvent) => {
+      const file = event.dataTransfer?.files[0]
+      if (!file) return
+      event.preventDefault() // the browser would open the file and leave the editor
+      load(file)
+    }
+    window.addEventListener('paste', onPaste)
+    canvas.addEventListener('dragover', onDragOver)
+    canvas.addEventListener('drop', onDrop)
+
+    const resize = () => {
+      const { clientWidth, clientHeight } = canvas
+      if (!clientWidth || !clientHeight) return
+      // The middle of the view stays in the middle
+      camera = width ? panBy(camera, (clientWidth - width) / 2, (clientHeight - height) / 2) : fitCamera(GARAGE, clientWidth, clientHeight)
+      width = clientWidth
+      height = clientHeight
+      canvas.width = Math.round(width * window.devicePixelRatio)
+      canvas.height = Math.round(height * window.devicePixelRatio)
+      // Now, not in the next frame: a new canvas size is empty
+      paint()
+    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(canvas)
+
+    // Moving the window to another screen changes the density but not the size
+    let density: MediaQueryList | undefined
+    const watchDensity = () => {
+      density = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+      density.addEventListener('change', onDensity, { once: true })
+    }
+    const onDensity = () => {
+      resize()
+      watchDensity()
+    }
+    watchDensity()
+
+    const local = (clientX: number, clientY: number) => {
+      const rect = canvas.getBoundingClientRect()
+      return { x: clientX - rect.left, y: clientY - rect.top }
+    }
+
+    // Every wheel event zooms: a browser cannot tell a mouse wheel from a two-finger scroll
+    const onWheel = (event: WheelEvent) => {
+      // The list of problems scrolls by itself; a pinch there must not zoom the page
+      if (!event.ctrlKey && event.target instanceof Element && event.target.closest('.problems')) return
+      event.preventDefault()
+      const pixels = event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? height : 1)
+      // A pinch arrives as ctrl + wheel with small steps; the limit keeps ctrl + mouse wheel calm
+      const exponent = event.ctrlKey ? Math.max(-30, Math.min(30, pixels)) * 0.01 : pixels * 0.0015
+      mouse = local(event.clientX, event.clientY)
+      show(zoomAt(camera, mouse.x, mouse.y, Math.exp(-exponent)))
+    }
+
+    // Safari sends its own events for a pinch and would zoom the page
+    let pinch = 1
+    const onGesture = (event: Event) => {
+      event.preventDefault()
+      if (!('scale' in event && typeof event.scale === 'number' && 'clientX' in event && typeof event.clientX === 'number' && 'clientY' in event && typeof event.clientY === 'number')) return
+      const at = local(event.clientX, event.clientY)
+      if (event.type === 'gesturechange') show(zoomAt(camera, at.x, at.y, event.scale / pinch))
+      pinch = event.scale
+    }
+
+    const onDown = (event: PointerEvent) => {
+      if (drag || (event.button !== 0 && event.button !== 1)) return
+      event.preventDefault() // no middle button auto scroll, no text selection
+      // A typed width is saved before the selection changes
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      mouse = local(event.clientX, event.clientY)
+      let point: { from: Point; moved: boolean } | undefined
+      const { tool } = editor.getSnapshot()
+      if (event.button === 0 && !space && (tool === 'scale' || tool === 'picture')) {
+        // Without a visible picture a drag moves the map
+        const { loaded } = picture.getSnapshot()
+        canvas.setPointerCapture(event.pointerId)
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY }
+        if (loaded?.shown && tool === 'scale') drag.mark = { moved: false }
+        else if (loaded?.shown) {
+          drag.picture = { from: loaded.place, angle: event.shiftKey ? angleTo(loaded.place, mouse) : undefined }
+          picture.startDrag()
+        }
+        return showCursor()
+      }
+      if (event.button === 0 && !space) {
+        const hit = editor.press(screenToWorld(camera, mouse.x, mouse.y), HIT / camera.zoom, event.timeStamp, event.altKey)
+        const { map, selection } = editor.getSnapshot()
+        if (hit === 'done') return
+        if (hit === 'stroke') {
+          canvas.setPointerCapture(event.pointerId)
+          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, stroke: true }
+          return
+        }
+        const found = hit === 'item' && selection?.item !== undefined ? findItem(map, selection.item) : undefined
+        if (found) point = { from: [found.value.x, found.value.z], moved: false }
+        const from = hit === 'point' ? map.roads.find((road) => road.id === selection?.road)?.points[selection?.point ?? -1] : undefined
+        if (from) point = { from: [from[0], from[1]], moved: false }
+      }
+      canvas.setPointerCapture(event.pointerId)
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, point }
+      showCursor()
+    }
+    const onMove = (event: PointerEvent) => {
+      mouse = local(event.clientX, event.clientY)
+      const { draft, tool } = editor.getSnapshot()
+      if (isPaintTool(tool)) repaint() // the circle follows the mouse
+      if (drag?.id !== event.pointerId) {
+        if (draft.length) repaint()
+        return showPosition()
+      }
+      if (drag.stroke) {
+        editor.paintTo(screenToWorld(camera, mouse.x, mouse.y))
+        return showPosition()
+      }
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y
+      if (drag.picture) {
+        const { from, angle } = drag.picture
+        if (angle === undefined) picture.move(from.x + dx / camera.zoom, from.z + dy / camera.zoom)
+        else picture.turn(from.turn - (angleTo(from, mouse) - angle))
+        return showPosition()
+      }
+      if (drag.mark) {
+        drag.mark.moved ||= Math.hypot(dx, dy) > SLOP
+        if (!drag.mark.moved) return showPosition()
+      }
+      if (drag.point) {
+        drag.point.moved ||= Math.hypot(dx, dy) > SLOP
+        // The point moves as far as the mouse, so it does not jump to the mouse
+        if (drag.point.moved) editor.dragTo([drag.point.from[0] + dx / camera.zoom, drag.point.from[1] + dy / camera.zoom], HIT / camera.zoom)
+        return showPosition()
+      }
+      show(panBy(camera, dx, dy))
+      drag = { id: drag.id, x: event.clientX, y: event.clientY, mark: drag.mark }
+    }
+    const onUp = (event: PointerEvent) => {
+      if (drag?.id !== event.pointerId) return
+      // lostpointercapture comes after pointerup, when drag is already gone
+      if (drag.mark && !drag.mark.moved && event.type === 'pointerup') picture.addPoint(screenToWorld(camera, drag.x - canvas.getBoundingClientRect().left, drag.y - canvas.getBoundingClientRect().top))
+      drag = undefined
+      picture.endDrag()
+      editor.endDrag()
+      showCursor()
+    }
+    const onLeave = () => {
+      mouse = undefined
+      showPosition()
+      const { draft, tool } = editor.getSnapshot()
+      if (draft.length || isPaintTool(tool)) repaint()
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
+      const key = event.key.toLowerCase()
+      if (event.metaKey || event.ctrlKey) {
+        if (key !== 'z' && !(key === 'y' && event.ctrlKey)) return
+        // Undo during a drag would start a second drag at the next move and drop redo
+        if (!drag) key === 'z' && !event.shiftKey ? editor.undo() : editor.redo()
+      // Space on a focused button presses that button
+      } else if (key === ' ' && !(event.target instanceof HTMLButtonElement)) {
+        space = true
+        showCursor()
+      } else if (key.startsWith('arrow') && editor.getSnapshot().tool === 'picture') {
+        const { loaded } = picture.getSnapshot()
+        const step = event.shiftKey ? 1 : 0.1
+        if (loaded?.shown) picture.move(loaded.place.x + (key === 'arrowright' ? step : key === 'arrowleft' ? -step : 0), loaded.place.z + (key === 'arrowdown' ? step : key === 'arrowup' ? -step : 0))
+      } else if (key === 'delete' || key === 'backspace') editor.remove()
+      else if (key === 'escape') {
+        picture.clearPoints()
+        editor.escape()
+      }
+      // Enter on a focused button presses that button
+      else if (key === 'enter' && !(event.target instanceof HTMLButtonElement)) editor.finish()
+      else return
+      event.preventDefault()
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== ' ' || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
+      // Firefox presses a button on key up: stopped only if this Space was for the map
+      if (space || !(event.target instanceof HTMLButtonElement)) event.preventDefault()
+      space = false
+      showCursor()
+    }
+    const onBlur = () => {
+      space = false
+      showCursor()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+
+    root.addEventListener('wheel', onWheel, { passive: false })
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) root.addEventListener(type, onGesture)
+    canvas.addEventListener('pointerdown', onDown)
+    canvas.addEventListener('pointermove', onMove)
+    canvas.addEventListener('pointerup', onUp)
+    canvas.addEventListener('lostpointercapture', onUp)
+    canvas.addEventListener('pointerleave', onLeave)
+    return () => {
+      cancelAnimationFrame(frame)
+      unsubscribe()
+      unsubscribeChecker()
+      unsubscribePicture()
+      window.removeEventListener('paste', onPaste)
+      canvas.removeEventListener('dragover', onDragOver)
+      canvas.removeEventListener('drop', onDrop)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+      observer.disconnect()
+      density?.removeEventListener('change', onDensity)
+      root.removeEventListener('wheel', onWheel)
+      for (const type of ['gesturestart', 'gesturechange', 'gestureend']) root.removeEventListener(type, onGesture)
+      canvas.removeEventListener('pointerdown', onDown)
+      canvas.removeEventListener('pointermove', onMove)
+      canvas.removeEventListener('pointerup', onUp)
+      canvas.removeEventListener('lostpointercapture', onUp)
+      canvas.removeEventListener('pointerleave', onLeave)
+    }
+  }, [editor, checker, picture])
+
+  return (
+    <main ref={rootRef}>
+      <canvas ref={canvasRef} aria-label='Map, top view. The garage is locked.' />
+      <Panel editor={editor}>
+        <Files editor={editor} find={find} show={checker.show} saved={saved} off={storage.off} notice={storage.notice} />
+        <PictureFields editor={editor} picture={picture} load={(file) => controls.current?.load(file)} />
+      </Panel>
+      <nav aria-label='Zoom' onMouseDown={keepFocus}>
+        <button type='button' aria-label='Zoom in' onClick={() => controls.current?.zoom(1.5)}>+</button>
+        <button type='button' aria-label='Zoom out' onClick={() => controls.current?.zoom(1 / 1.5)}>−</button>
+        <button type='button' onClick={() => controls.current?.fit()}>Fit to garage</button>
+      </nav>
+      <Problems problems={problems} pick={(id) => controls.current?.goTo(id)} />
+      <div className='scale'>
+        <span ref={lengthRef} />
+        <div ref={barRef} />
+      </div>
+      <div className='position' ref={positionRef} />
+    </main>
+  )
+}

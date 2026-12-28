@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Map Builder</title>
+    <style>
+      html, body, #root, main { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
+      body { font: 13px system-ui, sans-serif; color: #222; }
+      main { position: relative; user-select: none; }
+      canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+      nav { position: absolute; top: 12px; right: 12px; display: flex; gap: 4px; }
+      button { min-width: 32px; height: 32px; font: inherit; }
+      .panel { position: absolute; top: 12px; left: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 440px; }
+      /* The empty parts of the panel let the pointer through to the map */
+      .panel, .panel > div { pointer-events: none; }
+      .panel > *, .panel > div > * { pointer-events: auto; }
+      .panel > div { flex-wrap: wrap; }
+      .panel > div, .panel fieldset { display: flex; gap: 4px; align-items: center; }
+      .panel fieldset { flex-wrap: wrap; max-width: 420px; }
+      select { font: inherit; height: 32px; }
+      .panel fieldset, .panel p { margin: 0; padding: 6px 8px; border: 1px solid #999; background: rgba(255, 255, 255, 0.92); }
+      .panel legend { float: left; padding: 0 4px 0 0; }
+      .panel p:empty { padding: 0; border: 0; }
+      button[aria-pressed="true"] { background: #1565c0; color: #fff; }
+      input { width: 64px; font: inherit; user-select: text; }
+      input[type="checkbox"] { width: auto; margin: 0; }
+      input[type="file"] { width: 220px; }
+      input[type="range"] { width: 120px; vertical-align: middle; }
+      .panel label { white-space: nowrap; }
+      .problems { position: absolute; top: 52px; right: 12px; width: 280px; max-height: calc(100% - 100px); display: flex; flex-direction: column; background: rgba(255, 255, 255, 0.92); border: 1px solid #999; }
+      .problems h2, .problems p { margin: 0; padding: 6px 8px; font-size: 13px; }
+      .problems ul { margin: 0; padding: 0; list-style: none; overflow: auto; }
+      .problems li { padding: 2px 8px; overflow-wrap: anywhere; }
+      .problems li.error { color: #b00020; }
+      .problems li button { height: auto; padding: 2px 4px; text-align: left; color: inherit; }
+      .scale, .position { position: absolute; bottom: 12px; padding: 4px 8px; background: rgba(255, 255, 255, 0.85); pointer-events: none; }
+      .scale { left: 12px; text-align: center; }
+      .scale div { height: 6px; border: 2px solid #222; border-top: 0; box-sizing: border-box; }
+      .position { right: 12px; font-variant-numeric: tabular-nums; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

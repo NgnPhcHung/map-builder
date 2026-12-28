@@ -1,0 +1,253 @@
+# Map Builder
+
+Status on 2026-12-27: Big Boss approved the map format and the collision way, see "Decided by Big Boss". Big Boss chose canvas for the editor. The build plan is approved, see "Build plan of the editor". Tasks 1 to 8 are built and tested, the game does not read a map file yet.
+
+An app that turns a screenshot or a hand drawing into a map file. The game Ride Roam (folder `../buildrideroam`; Three.js, Vite, TypeScript) reads that file and builds the map with 3D assets that Big Boss provides later.
+
+## What Big Boss wants
+
+- A map from an image that shows, for example: a road with curves, holes, trees on both sides, walls, a dirt road.
+- Two ways to start, one or both:
+  - a screenshot of some corner in Google Maps, loaded into the app
+  - drawing by hand, in a front-end application built for that
+- Built by Big Boss with Python libraries and computer vision, not with an existing AI model.
+- "Way 3" for reading the image: colour rules for the road, and a small self-trained classifier for the objects.
+
+## Decided by Big Boss (2026-12-27)
+
+- Two kinds of map, one format: a separate map, and a piece that joins today's road.
+- The player always starts in the garage. So the file has no start place.
+- The road is a centripetal Catmull-Rom curve through its points.
+- Collision belongs to the asset, never to the map file. Each new rock shape has 1 to 4 hidden convex pieces. A crash uses the pieces; riding and walking use their outline.
+- The `modeling` session (`../3d-research`) makes 3 kinds of grass x 3 shapes, 5 new kinds of rock x 3 shapes, and small things (stones, ground plant, branch). Grass and small things are not solid. These 33 shapes are final, see "Assets".
+- The game work is a story of its own in `../buildrideroam`. Big Boss says when it starts.
+
+### Map file, version 1
+
+```json
+{
+  "version": 1,
+  "id": "corner-1",
+  "gates": [],
+  "roads": [{ "id": "r1", "surface": "asphalt", "width": 10.6, "points": [[-60, 0], [0, 0, 4], [60, 5]] }],
+  "objects": [{ "id": "o1", "asset": "Rock_Single_A", "x": 40, "z": 14, "turn": 1.57, "scale": 1.1, "seed": 7 }],
+  "walls": [{ "id": "w1", "asset": "Wall_Soil", "x": 30, "z": 40, "turn": 0, "pieces": ["Straight_A", "Curve_Left", "Straight_B"] }],
+  "holes": [{ "id": "h1", "asset": "Road_Pothole", "x": 25, "z": 1, "turn": 0.4 }],
+  "grass": [{ "asset": "Grass_Field_High_A", "plates": [[10, 5, 0], [11, 5, 3]] }]
+}
+```
+
+| Field | Rule |
+|---|---|
+| Units | Metres and radians, axes of the game: x and z on the ground, `turn` around y |
+| `id` | Never used again after something is deleted, because a later save holds changes by id |
+| `gates` | None: a separate map. Two: a piece that joins the road. Each is `{ id, x, z, height, turn, width }`; `height` is 0 for now. `turn` is the way you ride: into the piece at the first gate of the list, out of it at the second. At `turn` 0 the road runs along +X. Two pieces join when the turns are the same (approved by Big Boss, 2026-12-27) |
+| `roads` | `surface` is `asphalt` or `dirt`. The road may turn back. A point is `[x, z]` or `[x, z, height]`, see "Road heights" |
+| `objects` | Places in the world, not along the road. `asset` is the exact shape, so a new shape never changes an old map. `seed` makes the plant for trees and bushes; for grass and rocks it only changes the colour a little |
+| `walls` | A row of whole pieces, see "Walls". `x`, `z`, `turn`: the start of the first piece. `pieces`: 1 or more names without the kind, in order, never an end piece |
+| `holes` | `Road_Pothole` or `Road_Pothole_Giant`, fully on a road, no scale. The game adds the `_Lid` at the same place and turn |
+| `grass` | Squares of 4 x 4 m, see "Grass squares". No field means no grass |
+
+- The curve is the one of `CatmullRomCurve3` in Three.js 0.188: type `centripetal`, not closed, y = 0, end points continued as Three.js does it. The editor and the game must both get the points of one shared test file.
+- The same checks run in the editor and when the game loads a file, because a file can be changed by hand.
+- Limits of one file (`LIMITS` in `src/map-file.ts`), the same in the game: 10 gates (a good map has 0 or 2), 100 roads, 10,000 objects, 200 walls, 1,000 holes, 500 points in one road, 5,000 points in all roads, 50,000 m of straight lines between the points of all roads, 100 pieces in one wall, 2,000 pieces in all walls, 20,000 grass squares, road heights from 0 to 100 m, every place at most 2,000 m from 0 in x and in z, every width at most 50 m.
+- Not in version 1: generator seed and version, stable or generated parts.
+
+### Assets
+
+| Group | Names | Scale |
+|---|---|---|
+| Rocks, solid | `Rock_Single`, `Rock_Stack`, `Rock_Moss`, `Rock_Red`, `Rock_Basalt`, each with `_A`, `_B`, `_C` | 0.6 to 1.5 |
+| Grass and small things, not solid | `Grass_Short`, `Grass_Tall`, `Grass_Plume`, `Stones`, `Plant_Low`, `Branch`, each with `_A`, `_B`, `_C` | 0.8 to 1.25 |
+| Holes | `Road_Pothole`, `Road_Pothole_Giant` | none |
+
+Scale ranges of the game's kit (`src/assets.ts`), the same in the game:
+
+| Names | Scale |
+|---|---|
+| `Tree_Pine`, `Tree_Coconut`, `Tree_Dalat`, `Tree_Almond`, `Tree_Banana` | 0.6 to 1.3 |
+| `Tree_Banyan` | 0.7 to 1.3 |
+| `Tree_Bamboo` | 0.85 to 1.3 |
+| `Tree_Flame` | 0.95 to 1.3 |
+| `Bush_Green`, `Bush_Reed`, `Bush_Bougainvillea` | 0.8 to 1.1 |
+| `Rock_Boulder`, `Rock_Slabs`, `Rock_Karst`, `Rock_Pile` | 0.6 to 1.1 |
+
+Sizes are in `../3d-research/nature/nature-spec.md` and `../3d-research/road/road-spec.md`. The nodes `<name>_Hull_1` to `_Hull_4` are for collision only: never drawn, never in the editor or the map file. The game's own trees, bushes and rocks are in its kit.
+
+### Walls (approved by Big Boss, 2026-12-27)
+
+- Six kinds: `Wall_Upright`, `Wall_Stone`, `Wall_Slope` with the piece `Straight`; `Wall_Soil`, `Wall_Dirt`, `Wall_Rock` with `Straight_A` and `Straight_B`. All have `Curve_Left` and `Curve_Right`. The asset of a piece is `<kind>_<piece>`.
+- At `turn` 0 a row runs along +X, the road is on the -Z side and the hill on the +Z side. No scale.
+- Walls placed by hand may overlap other walls. Random walls never do.
+- Each piece starts where the one before it ends. The steps are in `../3d-research/wall/wall-spec.md`.
+- The game always adds both ends: `<kind>_End_Start` at the start of the row, `<kind>_End_Finish` where the next piece would start. They are not in the file.
+- The hill goes 8.4 to about 14 m behind the wall. A road, a solid object or the garage (house and keep-free zone) in the area of the row, with its ends, is an error.
+
+### Road heights (approved by Big Boss, 2026-12-27; the game has no heights yet)
+
+- The third number of a road point is its height in metres, 0 to 100. Missing means 0, so older files stay valid. Any road may have heights, also a dirt road.
+- The line in x and z does not change: it is still calculated with y = 0. The height is a second curve over the distance `s` along that line, measured as for the bridges below.
+- That curve is a monotone cubic through `(s_i, h_i)`: it goes through every height and never past it. With `d_i = (h_{i+1} - h_i) / (s_{i+1} - s_i)`, the slope `m` is 0 at both ends of the road. At a point between, with `l` and `r` the lengths before and after it, and `a` and `b` the values of `d` before and after it: `m = 0` if `a b <= 0`, else `m = 3 (l + r) / ((2 r + l) / a + (r + 2 l) / b)`. A part shorter than 0.000001 m has `d = 0`.
+- Between two points, with `L` the length and `t` from 0 to 1: `h_i (1 + 2 t) (1 - t)^2 + m_i L t (1 - t)^2 + h_{i+1} t^2 (3 - 2 t) + m_{i+1} L t^2 (t - 1)`. The editor and the game share the test file `test/road-heights.json`.
+- Between two flat points the steepest place is 1.5 times the average climb. Only a warning: more than 12 % on asphalt or 18 % on dirt at the steepest place. The numbers come from the road research of `modeling` and are not tested in the game.
+- Only a warning: two roads that meet or cross at the same level with more than 0.1 m between their heights, and a road that is not at height 0 at a gate. The editor stops after 100 warnings about two roads. The gate `height` stays 0 for now.
+- Open, for the plan of the Ride Roam session: what is beside a raised road and what may stand on it. An earth slope made by the game is only good for a few metres: at 100 m height it would be 150 m wide on each side. For hills the land between the roads must rise too, calculated from the roads or written in the file. Big Boss decides with that plan. The editor does not check any of this yet.
+
+### Grass squares (approved by Big Boss, 2026-12-27; built in the editor, not in the game yet)
+
+- One entry for each plate name, with a list of `[column, row, turn]`. The middle of a square is at x = `column * 4 + 2`, z = `row * 4 + 2`. `turn` is 0 to 3 quarter turns, positive as in Three.js. No scale. A square has one plate.
+- Names: `Grass_Field_High` and `Grass_Field_Low` with `_A`, `_B`; `Grass_Field_Mix`, `Grass_Plate_High`, `Grass_Plate_Low` and `Grass_Plate_Mix` with `_A`, `_B`, `_C`. The two names with `_Far` are for the game only, never in the file. Sizes and rules: `../3d-research/grass/grass-spec.md`.
+- `Grass_Field_Mix_A` is the border between high and normal grass. Its high side for turn 0, 1, 2, 3 is -Z, -X, +Z, +X.
+- The editor chooses the plate and the turn, so the game needs no rule for them.
+- A square may touch or cross a road. The game leaves out the blades nearer than 0.4 m to the road edge and the ground part of such a plate. "Nearer" counts from the foot of a blade. `modeling` tested this on the game road with this grid (2026-12-27): it works, also in bends; high blades can hang over the road edge a little. Not tested: junctions, dirt roads, raised roads. Without this cut the game would leave out the whole square, and about 3 m beside the road would stay bare. The file is the same.
+- Grass is only for flat ground: the game leaves out squares where the ground is not at height 0. The editor can paint there too and gives no warning.
+- A file with an unknown plate name, a square that is not in whole numbers or a square more than 2,000 m from 0 is not opened.
+
+### Bridges (asked for by Big Boss, 2026-12-27; built in the editor, not in the game)
+
+When two asphalt roads cross, one goes over the other by itself. The numbers are first estimates and are not tested in the game.
+
+```json
+"bridges": [{ "road": "r2", "from": 129.4, "to": 150.6, "ramp": 109.5, "height": 6.2 }]
+```
+
+- The road later in `roads` goes over. A crossing means that both middle lines cross and both roads go on past the other one. A road that only ends at another road is a junction: it stays flat.
+- `from` and `to`: the flat top, in metres along the middle line of `road` from its first point. Measured as the sum of straight lines between samples of the curve, taken as in `lineOf` (`src/curve.ts`): the part between two points gets as many samples as its straight length / 0.5 m, rounded up, but at least 16. One length has one height over the full width of the road. `ramp`: the length of the ramp before `from` and after `to`. `height`: the top of the road above the ground. All other parts of a road have the height of its points.
+- Height in a ramp, `d` metres from its foot, with `b` = 32 and `g` = `height / (ramp - b)`: up to `b` it is `g d^2 / (2 b)`; then `g (d - b / 2)`; in the last `b` metres `height - g (ramp - d)^2 / (2 b)`. So `g` is the steepest slope, and the foot and the top are round.
+- The slope is always 8 %, so a ramp is 109.5 m. The upper road needs about 120 m on each side of the middle of the crossing, 240 m in all. With `b` = 32 about half of the weight stays on the tyres at the top speed of 161 km/h (calculated). A slope of 12 % needs `b` = 48 for the same, and saves only 10 m.
+- Under the flat top the road is open: the deck is 1.2 m thick, so 5 m stay free. A ramp is solid down to the ground, its sides stop the bike and the feet. Solid objects and walls on or under a raised road are already errors, because no solid object or wall may touch any road.
+- Crossings near each other on one road get one long bridge.
+- No bridge, only a warning, and the crossing stays flat: the road is too short for the ramps, another road touches a ramp, another road touches the flat top without going under it or ends on it, the road itself comes back to within one road width of its own raised part, or one of the roads is not at height 0 there. Bridges on hills are a later step. There is never a bridge over a bridge.
+- One crossing gives a flat top with room only for the lower road itself. Any other road next to it, also a dirt road, touches a ramp, so there is no bridge. There is room for more roads only between two crossings that share one long bridge.
+- A dirt road never makes a bridge. It may pass under the flat top. A road that crosses itself stays flat.
+- A hole belongs to the highest road that it is fully on.
+- The editor works out `bridges` from the roads on every save and does not use the ones in a file it opens. It does this in a web worker, so the page never stops (Big Boss, 2026-12-27): a normal file at the limits takes up to about 1.5 s when it is opened. 100 roads on top of each other took 3 s, with different heights 21 s. A save waits for the result. The game only reads them. No field means no bridge.
+- The models `Bridge_Over` and `Bridge_Over_Ramp` (`../3d-research/tunnel/tunnel-spec.md`) do not fit these bridges: they are straight, only for a right angle, their ramps are 77.75 m without rounding, and nothing can ride on them. So the game makes the deck and the ramps in code, along the curve.
+- Open: pillars, rails and the look of the deck (`modeling`). The game has no heights yet. Big Boss decided on 2026-12-27 to add road heights to the game; the Ride Roam session makes a plan first. Until it is built, the game keeps every road flat. In a tight bend the inner edge of a ramp is steeper: 1.04 times at a radius of 150 m, 1.36 times at 20 m.
+
+### Garage in a separate map (approved by Big Boss)
+
+The game has the house at a fixed place (`../buildrideroam/src/house-plan.ts:15`). So every separate map is drawn around it, and the file does not name it.
+
+- Outer walls: x 0.95 to 15.05, z 13.2 to 29.5. The door looks to -z, where today's road passes at z = 0.
+- The player starts at x 7.6, z 19.2.
+- Keep-free zone, approved. Calculated from the door numbers in `house-plan.ts`, not tested: the door swings over x 2 to 14, z 8.8 to 13.2. So x 1 to 15, z 8 to 13.2 stays free: a solid object or a wall there is an error. No free way from there to a road is only a warning. A way that gets 200 m from the keep-free zone also counts as free.
+
+## The editor
+
+Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The details below are the design shown to Big Boss.
+
+- Screenshot: click two points and type the real distance, then move and turn the picture under the locked garage. It is never saved in the map file.
+- Road: click to add points, drag to correct them. Wall: click to place the start, then add pieces with buttons. The road curve comes from Three.js, same version as the game.
+- Brush: fills a painted area with mixed trees, rocks or grass, with random shape, turn and size, none on a road.
+- Grass: paints squares of high, normal or mixed grass, as a field or as single plates. Painting over a square replaces it, Alt + paint removes grass. It leaves out wall areas and, in a map without gates, the garage. The pieces between high and mixed grass are chosen and turned by themselves.
+- Random (a switch in the Object, Brush, Grass, Hole and Wall tools): one click or stroke picks the number, types and radius by itself.
+- A random wall needs a road within 30 m. It runs along that road and faces it.
+- Problems: errors are shown live and block Save. A tight bend is only a warning: this is not built, because the smallest bend radius is still an open question.
+- Autosave in the browser.
+- Two parts come from Big Boss's project dotto (https://github.com/NgnPhcHung/dotto): the camera (`camera.ts`, without the pixel rounding and fixed zoom steps) and the autosave (`indexeddb-store.adapter.ts`). The editor state lives outside React, as in dotto. Each undo step keeps the whole map.
+- Not in the first version: "Find road", 3D preview, online saving.
+
+First sketch and data flow:
+
+```
++-----------------------------------------------+
+| [Load screenshot]  [Find road]  [Save map]    |
++----------+------------------------------------+
+| Road     |   screenshot or empty page         |
+| Dirt road|        o----o                      |
+| Tree     |   T   /   T  \    T                |
+| Wall     |  o---o        o-----o   (hole)     |
+| Hole     |   =====wall=====                   |
+| Scale    |                                    |
++----------+------------------------------------+
+```
+
+```mermaid
+flowchart LR
+  SHOT["Screenshot"] --> SCALE["Set the scale"] --> FIND["Find road and objects<br/>(Python, computer vision)"] --> EDIT["Editor: correct and add"]
+  HAND["Empty page"] --> EDIT
+  EDIT --> FILE["Map file (JSON)"] --> GAME["Ride Roam places the assets"]
+```
+
+- Hand drawing needs no computer vision: the app already knows every point.
+- The image is read once, before the game runs. The game only reads the map file.
+- Code checks the file and rejects bad data, such as a tree on the road.
+
+## Reading the image (proposal)
+
+| Step | Algorithm | Library |
+|---|---|---|
+| 1. Find the road and dirt road | Colour ranges in HSV, one mask (black and white picture) per type | OpenCV `inRange` |
+| 2. Clean the masks | Morphology: remove dots, close small gaps | OpenCV `morphologyEx` |
+| 3. Road middle line and width | Skeleton and distance transform | scikit-image `medial_axis` |
+| 4. Smooth curve | Order the pixels as a graph, then fit a spline | NetworkX, SciPy `splprep` |
+| 5. Trees and holes | Connected components find each blob, the trained classifier names it | OpenCV `connectedComponentsWithStats`, PyTorch |
+| 6. Walls | Simplify the outline to straight lines | OpenCV `approxPolyDP` |
+| 7. Pixels to metres | One known length in the image | NumPy |
+
+Known limits:
+
+- It needs a top view. A photo from the road does not fit.
+- Normal map view: labels and icons can cut the road line. Trees, walls and holes are not in the image.
+- Satellite view: colour rules are weak, because roofs, soil and shadows look like road. The road may need a trained model too. Walls are hard to find and holes are too small to see.
+- Trees that cover the road break its line. Crossings need extra rules. A flat image has no hill heights.
+
+## What the game needs first
+
+From reading the code of `../buildrideroam` on 2026-12-27.
+
+| Need | Game today |
+|---|---|
+| A road that can turn back or cross itself | One `z` for each `x`, bends repeat every 2.4 km: `onRoad` in `src/road.ts:32` |
+| A list of objects for the whole map | The same objects in every 80 m: `src/layout.ts:15` to `108` |
+| Holes | The ground height is never below 0, it only rises for rocks: `groundHeight` in `src/layout.ts:347` |
+| Dirt road | One road surface, asphalt: `ROAD_BANDS` in `src/world.ts:50` |
+| Walls | Solid today: trees, boulders, rails, house: `hardAt` in `src/layout.ts:320` |
+
+Many game files use `onRoad` and the lists in `layout.ts`, so the free road is a large change. Hills are a separate, expensive step: the bike is always at height 0 (`src/main.ts:145`).
+
+## Build plan of the editor (approved by Big Boss, 2026-12-27)
+
+Vite, TypeScript, React for the panels, one Canvas 2D without a canvas library, Three.js 0.188.0 only for the curve. Tests with `node --test`. One task at a time:
+
+1. Done: map file, its checks, and the shared test file for the curve (`test/curve-points.json`).
+2. Done: canvas base with zoom, move, grid, locked garage and keep-free zone. Start it with `npm run dev`, port 5175.
+3. Done: roads, undo and redo.
+4. Done: objects, holes and gates.
+5. Done: brush, smooth with 3,000 objects.
+6. Done: open, save, autosave and the list of problems.
+7. Done: screenshot (scale, move and turn). It is kept only in the browser, until "Remove screenshot".
+8. Done: walls, the new format in the checks and the wall tool.
+9. Done: bridges, calculated in a web worker, with two buttons on a selected asphalt road: "Over other roads" and "Under other roads". They move the road to the end or the start of `roads`. The drawing shows the flat top with a dark edge and the ramps with a light edge.
+10. Done: road heights.
+11. Done: grass squares.
+
+## Build order of the whole project (proposal)
+
+1. The check of the map file, with the shared test file for the curve.
+2. The editor, with a screenshot as background. Already usable without computer vision.
+3. In the game: a road that can turn freely, and the collision of the rocks.
+4. The game loads a separate map.
+5. The game loads a piece that joins today's road.
+6. "Find road" with OpenCV, then the trained classifier for the objects.
+
+Step 6 can be tested early with a throwaway script on one or two real screenshots.
+
+## Google Maps terms (checked on 2026-12-27, not legal advice)
+
+- The [terms for normal users](https://www.google.com/help/terms_maps/) have no rule about tracing roads. They do forbid making "a new product or service based on Google Maps". They do not say if a free online game counts, so a small risk stays.
+- The clear ban on tracing roads is for [Maps Platform API customers](https://cloud.google.com/maps-platform/terms). That page was only partly read.
+- Proposal: keep the screenshots out of the game and out of git.
+- Other source: OpenStreetMap gives roads as points, often with the surface, and asks for a credit line. This is from memory, its licence was not checked.
+
+## Open questions for Big Boss
+
+1. Normal map view, satellite view, or both? This decides how much must be trained.
+2. The smallest bend radius. The architect of the game proposed 150 m for today's road. Many real corners are tighter, and nobody has tested one in the game.
+
+## Start of the next chat
+
+1. Read this file, then `../buildrideroam/CLAUDE.md` and `../buildrideroam/docs/handoff.md`.
+2. The game session keeps its notes on this format in `../buildrideroam/docs/superpowers/specs/2026-12-27-map-generation-idea.md`. The pothole sizes are in `../3d-research/road/road-spec.md`.
+3. Go on with the next open task of "Build plan of the editor".
