@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { lineOf, stepsOf } from '../src/curve.ts'
 import type { RoadPoint } from '../src/curve.ts'
-import { heightAt, heightOf, percentOf, raisedOf, steepestOf, withHeight } from '../src/heights.ts'
+import { heightAt, heightOf, percentOf, raisedOf, steepestOf, takeOffOf, withHeight } from '../src/heights.ts'
 
 const shared: { heightTolerance: number; steepestTolerance: number; roads: { name: string; points: RoadPoint[]; steepest: number; heights: { at: number; height: number }[] }[] } =
   JSON.parse(readFileSync(new URL('road-heights.json', import.meta.url), 'utf8'))
@@ -97,4 +97,43 @@ test('a part shorter than 0.000001 m has rise 0', () => {
   const points: RoadPoint[] = [[0, 100], [5e-324, 100, 50], [1e-323, 100, 100]]
   assert.ok(Number.isFinite(heightAt(points, 0)))
   assert.ok(percentOf(points) === 0) // it can be -0
+})
+
+/** km/h from a bend of the height, in metres per metre and metre. */
+const speedOf = (bend: number) => Math.sqrt(9.81 / bend) * 3.6
+
+test('the speed at which the bike leaves the ground on a hill top', () => {
+  const near = (points: RoadPoint[], speed: number) => assert.ok(Math.abs(takeOffOf(points) - speed) < 1e-6, `${takeOffOf(points)} is not ${speed}`)
+  // Level at both ends: the bend at the top is 6 H / L^2
+  const sharp = speedOf((6 * 9) / 100 ** 2)
+  assert.equal(Math.floor(sharp), 153)
+  near([[0, 0], [100, 0, 9]], sharp)
+  near([[0, 0], [100, 0, 9], [200, 0]], sharp) // the middle point of three
+  near([[0, 0, 9], [100, 0, 9], [200, 0]], sharp) // the start of a descent
+  near([[0, 0], [100, 0, 9], [200, 0], [250, 0, 9], [300, 0]], speedOf((6 * 9) / 50 ** 2)) // the lowest of two
+  assert.equal(takeOffOf([[0, 0], [100, 0]]), Infinity)
+  assert.equal(takeOffOf([[0, 0, 5], [100, 0, 5]]), Infinity)
+  assert.equal(takeOffOf([]), Infinity)
+})
+
+test('a valley does not count', () => {
+  // The sharpest bend is the valley at 100 m (61 km/h if it counted), the sharpest top gives 124 km/h
+  assert.ok(takeOffOf([[0, 0], [100, 0], [110, 0, 1], [710, 0, 181]]) > 100)
+})
+
+test('the speed agrees with a second difference of the height on random roads', () => {
+  let seed = 1
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+  const step = 1e-3
+  for (let road = 0; road < 200; road++) {
+    let x = 0
+    const points: RoadPoint[] = Array.from({ length: 2 + Math.floor(random() * 6) }, () => [(x += 20 + random() * 100), random() * 40, random() * 30])
+    const s = distancesOf(points)
+    let lowest = 0
+    // In a part the bend is a straight line: the lowest is next to an end
+    for (let i = 1; i < s.length; i++) {
+      for (const at of [s[i - 1] + step, s[i] - step]) lowest = Math.min(lowest, (heightAt(points, at - step) - 2 * heightAt(points, at) + heightAt(points, at + step)) / step ** 2)
+    }
+    assert.ok(Math.abs(takeOffOf(points) / speedOf(-lowest) - 1) < 1e-3, `road ${road}: ${takeOffOf(points)} and ${speedOf(-lowest)}`)
+  }
 })

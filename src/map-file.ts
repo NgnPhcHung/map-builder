@@ -1,7 +1,7 @@
 import { ASSETS, GRASS, GRASS_SIZE, HOLES, WALL_KINDS } from './assets.ts'
-import { distanceToBox, distanceToRoad, distanceToSegment, endsOf, lineOf } from './curve.ts'
+import { alongOf, distanceToBox, distanceToRoad, distanceToSegment, endsOf, lineOf } from './curve.ts'
 import type { Box, Point, RoadLine, RoadPoint } from './curve.ts'
-import { heightOf, percentOf, withHeight } from './heights.ts'
+import { heightAt, heightOf, percentOf, takeOffOf, withHeight } from './heights.ts'
 import { areaOf, boxInArea, circleInArea, distanceToShape, piecesOf, placesOf, roadInArea } from './walls.ts'
 import type { Area } from './walls.ts'
 
@@ -41,6 +41,7 @@ export const PLAYER_START: Point = [7.6, 19.2]
 
 const AT_END = 1 // metres: a gate this near a road end must point the right way
 const MAX_SLOPE: Record<Road['surface'], number> = { asphalt: 12, dirt: 18, sand: 18, wet: 18 } // percent
+const TOP_SPEED = 161 // km/h, of the bike
 
 // The search for a free way
 const CELL = 0.5
@@ -262,6 +263,8 @@ export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } 
     roads.push({ id, half: width > 0 ? Math.min(width, LIMITS.width) / 2 : 0, line: lineOf(kept), points: kept })
     const steepest = percentOf(kept)
     if (steepest > MAX_SLOPE[surface]) warn(`the steepest place is ${steepest} %, more than ${MAX_SLOPE[surface]} % for ${surface}`, id)
+    const takeOff = takeOffOf(kept)
+    if (takeOff < TOP_SPEED) warn(`at a hill top the bike leaves the ground from ${Math.floor(takeOff)} km/h`, id)
   }
 
   if (map.gates.length === 2) {
@@ -331,6 +334,21 @@ export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } 
     }
     for (const { id, half, line } of roads) {
       if (line.samples.some((b, i) => i > 0 && segmentToBox(line.samples[i - 1], b, HOUSE) <= half)) error('road crosses the house', id)
+    }
+    // The road nearest to the garage exit, measured to its edge
+    const exitX = (KEEP_FREE.minX + KEEP_FREE.maxX) / 2
+    let nearest: { road: (typeof roads)[number]; sample: number; gap: number } | undefined
+    for (const road of roads) {
+      for (const [sample, [x, z]] of road.line.samples.entries()) {
+        const gap = Math.hypot(x - exitX, z - KEEP_FREE.minZ) - road.half
+        if (!nearest || gap < nearest.gap) nearest = { road, sample, gap }
+      }
+    }
+    if (nearest) {
+      const { road, sample } = nearest
+      const height = heightAt(road.points, alongOf(road.line.samples)[sample])
+      // The small extra: a road at exactly 0.1 m can come out a hair above it
+      if (height > 0.1 + 1e-9) warn(`the road at the garage is at ${Math.round(height * 10) / 10} m, it must be 0 there`, road.id)
     }
     if (!hasFreeWay(roads, solids, walls.map(({ area }) => area))) problems.push({ level: 'warning', message: 'no free way from the keep-free zone to a road' })
   }

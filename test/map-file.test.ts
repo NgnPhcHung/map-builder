@@ -173,7 +173,7 @@ const withPoints = (points: unknown, patch: object = {}) => ({ ...base, roads: [
 
 test('a height is the third value of a point, from 0 to 100, also for a dirt road', () => {
   for (const surface of ['asphalt', 'dirt']) {
-    for (const height of [0.01, 1, 99.99, 100]) assert.deepEqual(messages(withPoints([[-2000, 0], [0, 0, height], [2000, 0]], { surface })), [])
+    for (const height of [0.01, 1, 99.99, 100]) assert.deepEqual(messages(withPoints([[0, 0], [2000, 0, height], [2000, 2000]], { surface })), [])
   }
   assert.equal(LIMITS.height, 100)
 })
@@ -196,8 +196,8 @@ test('a written height 0 is taken out; points without one are kept as they are',
 })
 
 test('a slope above 12 % on asphalt or 18 % on dirt is one warning with the value', () => {
-  // A road of 100 m from 0 to h is steepest in the middle: 1.5 h %
-  const climb = (height: number, surface: string) => messages(withPoints([[-50, 0], [50, 0, height]], { surface }))
+  // A road of 200 m from 0 to 2 h is steepest in the middle: 1.5 h %. It starts at the garage, and its top is not sharp.
+  const climb = (height: number, surface: string) => messages(withPoints([[8, 0], [208, 0, 2 * height]], { surface }))
   assert.deepEqual(climb(7.99, 'asphalt'), [])
   assert.deepEqual(climb(8, 'asphalt'), [])
   assert.deepEqual(climb(8.01, 'asphalt'), ['warning r1 the steepest place is 12.1 %, more than 12 % for asphalt'])
@@ -211,7 +211,7 @@ test('a slope above 12 % on asphalt or 18 % on dirt is one warning with the valu
     assert.deepEqual(climb(12.01, surface), [`warning r1 the steepest place is 18.1 %, more than 18 % for ${surface}`])
   }
   // Up and down again: still one for the road
-  assert.equal(messages(withPoints([[-60, 0], [0, 0, 20], [60, 0]])).length, 1)
+  assert.equal(messages(withPoints([[8, 0], [208, 0, 20], [408, 0]])).length, 1)
 })
 
 test('a road end near a gate must be at height 0: a warning', () => {
@@ -223,4 +223,34 @@ test('a road end near a gate must be at height 0: a warning', () => {
   assert.deepEqual(messages(value([[-60, 0, 2], [60, 0]], -61)), ['warning r1 road r1 is at 2 m at gate 1, it must be 0 there'])
   assert.deepEqual(messages(value([[-60, 0, 2], [60, 0]], -61.01)), [])
   has({ ...value([[-60, 0], [60, 0]]), gates: [{ ...at(-60), height: 1 }, { ...at(60), id: 'g2' }] }, 'error g1 gate height must be 0')
+})
+
+// -- Hill tops and the garage --
+
+test('a hill top where the bike leaves the ground below 161 km/h is one warning, on every road type', () => {
+  // A road of 100 m from 0 to h: 161 km/h is at h = 8.176
+  const climb = (height: number, surface = 'dirt') => messages(withPoints([[8, 0], [108, 0, height]], { surface }))
+  const top = (speed: number) => `warning r1 at a hill top the bike leaves the ground from ${speed} km/h`
+  assert.deepEqual(climb(8.17), [])
+  assert.deepEqual(climb(8.18), [top(160)])
+  for (const surface of ['dirt', 'sand', 'wet']) assert.deepEqual(climb(9, surface), [top(153)])
+  assert.deepEqual(climb(9, 'asphalt'), ['warning r1 the steepest place is 13.5 %, more than 12 % for asphalt', top(153)])
+  // Two sharp tops: one warning with the lowest speed
+  assert.deepEqual(messages(withPoints([[8, 0], [108, 0, 9], [208, 0], [258, 0, 9], [308, 0]], { surface: 'dirt' })).filter((line) => line.includes('hill top')), [top(76)])
+})
+
+test('a road in front of the garage above 0.1 m is a warning', () => {
+  const at = (height: number) => messages(withPoints([[-60, 0, height], [60, 0, height]]))
+  const raised = (id: string, height: number) => `warning ${id} the road at the garage is at ${height} m, it must be 0 there`
+  assert.deepEqual(at(2.04), [raised('r1', 2)])
+  assert.deepEqual(at(0.1), [])
+  assert.deepEqual(at(0.11), [raised('r1', 0.1)])
+  const far = { ...road, id: 'r2', points: [[-60, -500, 5], [60, -500, 5]] }
+  assert.deepEqual(messages({ ...base, roads: [far, road] }), [])
+  assert.deepEqual(messages({ ...withPoints([[-60, 0, 2], [60, 0, 2]]), gates: [{ ...gate, x: -200 }, { ...gate, id: 'g2', x: 200 }] }), [])
+  assert.deepEqual(messages({ ...base, roads: [] }), ['warning - no free way from the keep-free zone to a road'])
+  // The middle of the wide road is farther than the narrow one, its edge is nearer
+  const narrow = { ...road, width: 2 }
+  const wide = { ...road, id: 'r2', width: 30, points: [[-60, -10, 5], [60, -10, 5]] }
+  assert.deepEqual(messages({ ...base, roads: [narrow, wide] }), [raised('r2', 5)])
 })

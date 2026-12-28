@@ -3,7 +3,8 @@ import { alongOf, lineOf, stepsOf } from './curve.ts'
 import type { RoadPoint } from './curve.ts'
 
 // at: metres along the road to each point. slopes: rise per metre at each point. steepest: rise per metre
-type Profile = { at: number[]; heights: number[]; slopes: number[]; steepest: number }
+// bend: the most negative change of the slope per metre, 0 without a hill top
+type Profile = { at: number[]; heights: number[]; slopes: number[]; steepest: number; bend: number }
 
 export const heightOf = ([, , height = 0]: RoadPoint): number => height
 
@@ -35,14 +36,18 @@ function profileOf(points: RoadPoint[]): Profile {
 
   // In a part the slope is a parabola in t: it is largest at an end or at its turning point
   let steepest = 0
+  let bend = 0
   rises.forEach((rise, i) => {
     const m0 = slopes[i], m1 = slopes[i + 1]
     const square = 3 * (m0 + m1 - 2 * rise), linear = 2 * (3 * rise - 2 * m0 - m1)
     const turn = -linear / (2 * square)
     for (const t of turn > 0 && turn < 1 ? [0, 1, turn] : [0, 1]) steepest = Math.max(steepest, Math.abs((square * t + linear) * t + m0))
+    // The change of the slope is a straight line in t: it is lowest at an end
+    const length = at[i + 1] - at[i]
+    if (length >= 1e-6) bend = Math.min(bend, linear / length, (2 * square + linear) / length)
   })
 
-  const profile = { at, heights, slopes, steepest }
+  const profile = { at, heights, slopes, steepest, bend }
   profiles.set(points, profile)
   return profile
 }
@@ -68,6 +73,12 @@ export const steepestOf = (points: RoadPoint[]): number => (hasHeights(points) ?
 
 /** The steepest slope for people: percent, rounded up to 0.1, so a slope over a limit never reads as the limit. */
 export const percentOf = (points: RoadPoint[]): number => Math.ceil(steepestOf(points) * 1000 - 1e-6) / 10
+
+/** The lowest speed in km/h at which a bike leaves the ground on a hill top. Infinity without one. */
+export function takeOffOf(points: RoadPoint[]): number {
+  const bend = hasHeights(points) ? profileOf(points).bend : 0
+  return bend < 0 ? Math.sqrt(9.81 / -bend) * 3.6 : Infinity
+}
 
 /** The parts with a height above 0 at one end or both, in metres along the road. */
 export function raisedOf(points: RoadPoint[]): { from: number; to: number }[] {

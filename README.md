@@ -29,7 +29,7 @@ An app that turns a screenshot or a hand drawing into a map file. The game Ride 
   "version": 1,
   "id": "corner-1",
   "gates": [],
-  "roads": [{ "id": "r1", "surface": "asphalt", "width": 10.6, "points": [[-60, 0], [0, 0, 4], [60, 5]] }],
+  "roads": [{ "id": "r1", "surface": "asphalt", "width": 10.6, "points": [[-160, 0, 3], [-60, 0], [0, 0], [60, 5]] }],
   "objects": [{ "id": "o1", "asset": "Rock_Single_A", "x": 40, "z": 14, "turn": 1.57, "scale": 1.1, "seed": 7 }],
   "walls": [{ "id": "w1", "asset": "Wall_Soil", "x": 30, "z": 40, "turn": 0, "pieces": ["Straight_A", "Curve_Left", "Straight_B"] }],
   "holes": [{ "id": "h1", "asset": "Road_Pothole", "x": 25, "z": 1, "turn": 0.4 }],
@@ -98,6 +98,8 @@ Sizes are in `../3d-research/nature/nature-spec.md` and `../3d-research/road/roa
 - Between two points, with `L` the length and `t` from 0 to 1: `h_i (1 + 2 t) (1 - t)^2 + m_i L t (1 - t)^2 + h_{i+1} t^2 (3 - 2 t) + m_{i+1} L t^2 (t - 1)`. The editor and the game share the test file `test/road-heights.json`.
 - Between two flat points the steepest place is 1.5 times the average climb. Only a warning: more than 12 % on asphalt or 18 % on the other types at the steepest place. The numbers for asphalt and dirt come from the road research of `modeling` and are not tested in the game; 18 % for `sand` and `wet` is an estimate.
 - Only a warning: two roads that meet or cross at the same level with more than 0.1 m between their heights, and a road that is not at height 0 at a gate. The editor stops after 100 warnings about two roads. The gate `height` stays 0 for now.
+- Only a warning, for a map without gates: the road at the garage is more than 0.1 m high. It counts at the road place whose edge is nearest to the garage exit, the middle of the front edge of the keep-free zone, at any distance. The bike starts there at height 0. The ramps of the bridges below are not checked here.
+- Only a warning, one for each road: a hill top so sharp that the bike leaves the ground below its top speed of 161 km/h. The speed is `sqrt(9.81 / -h'')` in m/s, with `h''` the second derivative of the height over `s`; the lowest one counts. Between two flat points it is `L sqrt(9.81 / (6 H))`, with `H` the height between them: a 100 m long climb may be about 8 m high. Not tested in the game.
 - Open, for the plan of the Ride Roam session: what is beside a raised road and what may stand on it. An earth slope made by the game is only good for a few metres: at 100 m height it would be 150 m wide on each side. For hills the land between the roads must rise too, calculated from the roads or written in the file. Big Boss decides with that plan. The editor does not check any of this yet.
 
 ### Grass squares (approved by Big Boss, 2026-12-27; built in the editor, not in the game yet)
@@ -230,6 +232,7 @@ Vite, TypeScript, React for the panels, one Canvas 2D without a canvas library, 
 10. Done: road heights.
 11. Done: grass squares.
 12. Done: road types `sand` and `wet`.
+13. Done: warnings for a road at the garage that is not at height 0, and for a sharp hill top.
 
 ## Build order of the whole project (proposal)
 
