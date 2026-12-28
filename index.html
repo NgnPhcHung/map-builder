@@ -7,7 +7,9 @@
     <style>
       html, body, #root, main { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
       body { font: 13px system-ui, sans-serif; color: #222; }
-      main { position: relative; user-select: none; }
+      main { display: flex; flex-direction: column; user-select: none; }
+      /* All that lies on the map is inside the stage: the tray under it covers nothing */
+      .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
       canvas { display: block; width: 100%; height: 100%; touch-action: none; }
       canvas[hidden] { display: none; }
       nav { position: absolute; top: 12px; right: 12px; display: flex; gap: 4px; }
@@ -50,6 +52,33 @@
       .note { position: absolute; top: 52px; right: 12px; box-sizing: border-box; width: 280px; max-height: 44px; overflow: auto; margin: 0; padding: 4px 8px; border: 1px solid #999; background: rgba(255, 255, 255, 0.92); overflow-wrap: anywhere; }
       .note:empty { padding: 0; border: 0; }
       .note:not(:empty) ~ .problems { top: 104px; max-height: calc(100% - 152px); }
+      main.riding .tray { display: none; }
+      .tray { border-top: 1px solid #999; background: #fff; }
+      button:focus-visible { outline: 3px solid #e65100; outline-offset: 1px; }
+      .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px; }
+      .tabs .fold { margin-left: auto; }
+      /* One height for all tabs: the map must not move at each change of tool */
+      .drawer { display: flex; flex-direction: column; gap: 4px; height: 184px; padding: 0 8px; }
+      .tray p { margin: 0; }
+      .hint { min-height: 16px; }
+      .content { flex: 1; min-height: 0; display: flex; gap: 8px; }
+      .choices { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+      /* The focus ring needs 4 pixels, or the scroll box cuts it */
+      .modes { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 4px 0; }
+      .modes > span { width: 12px; }
+      .cards { flex: 1; min-height: 0; overflow: auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; padding: 4px; }
+      /* Narrower when that keeps a long row in one line: the 9 rocks at 1000 pixels */
+      .card { flex: 1 0 74px; max-width: 84px; height: auto; min-height: 112px; display: flex; flex-direction: column; align-items: center; padding: 2px; line-height: 14px; font-size: 12px; overflow-wrap: anywhere; border: 1px solid #999; border-radius: 6px; background: #f4f2ec; color: inherit; }
+      .card[aria-pressed="true"] { background: #d3e5fa; color: inherit; box-shadow: inset 0 0 0 3px #1565c0; }
+      .card[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+      .picture { flex: none; width: 64px; height: 64px; display: flex; align-items: center; }
+      .picture span { width: 100%; height: 28px; }
+      .picture .line { height: 6px; }
+      .card .size { font-size: 11px; color: #555; }
+      .fields { width: 240px; flex: none; overflow: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 4px; }
+      .tray fieldset { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 0; padding: 4px; border: 0; }
+      .tray legend { float: left; padding: 0 4px 0 0; }
+      .tray label { white-space: nowrap; }
     </style>
   </head>
   <body>

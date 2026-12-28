@@ -153,11 +153,14 @@ The game has the house at a fixed place (`../buildrideroam/src/house-plan.ts:15`
 Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The details below are the design shown to Big Boss.
 
 - Two views of one map: the flat map (2D) and the 3D view. The tools work in both, with the same undo, see "3D view".
-- Screenshot: click two points and type the real distance, then move and turn the picture under the locked garage. It is never saved in the map file.
+- The tools are in a tray at the bottom, with the tabs Select, Roads, Nature, Walls, Grass, Holes and gates and Screenshot. The map ends where the tray starts, so the tray hides nothing. A tab takes the tool of its last card. "Hide" folds the tray to its tabs. It is off while "Set scale" is on, because the distance is typed in the tray.
+- A card shows a picture, a name and the size in metres. A road card shows a colour and the width, the gate a line and no size. In "Nature", "One" places one thing of one card and "Brush" paints the ticked cards of one group. In "One", another group takes its first card. In "Brush", the last ticked card stays. A click on a card in "One", Grass, Walls or Holes turns Random off.
+- The panel at the top left has the files, undo and redo, and the fields of the selected road or thing. Files: `src/Tray.tsx`, `src/Card.tsx`, `src/tabs.ts` (which tab belongs to a tool).
+- Screenshot: click two points and type the real distance, then move and turn the picture under the locked garage. It is never saved in the map file. Its fields are in the tab Screenshot, which also opens when a picture is pasted or dropped.
 - Road: click to add points, drag to correct them. Wall: click to place the start, then add pieces with buttons. The road curve comes from Three.js, same version as the game.
 - Brush: fills a painted area with mixed trees, rocks or grass, with random shape, turn and size, none on a road.
 - Grass: paints squares of high, normal or mixed grass, as a field or as single plates. Painting over a square replaces it, Alt + paint removes grass. It leaves out wall areas and, in a map without gates, the garage. The pieces between high and mixed grass are chosen and turned by themselves.
-- Random (a switch in the Object, Brush, Grass, Hole and Wall tools): one click or stroke picks the number, types and radius by itself.
+- Random (a switch beside the cards of One, Brush, Grass, Holes and Walls): one click or stroke picks the number, types and radius by itself.
 - A random wall needs a road within 30 m. It runs along that road and faces it.
 - Problems: errors are shown live and block Save. A tight bend is only a warning: this is not built, because the smallest bend radius is still an open question.
 - Autosave in the browser.
@@ -168,7 +171,7 @@ Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The deta
 
 ### 3D view (approved by Big Boss, 2026-12-28)
 
-The button "3D" shows the map with the real models, and "2D" goes back to the flat map. You can edit in both. The panel, the tools, the list of problems and undo work the same, on the same map. The selected thing, the tool and the place on the map stay the same when the view changes. A click on a problem moves the camera there. A map with errors opens too, to find the mistake.
+The button "3D" shows the map with the real models, and "2D" goes back to the flat map. You can edit in both. The panel, the tray (without the tab Screenshot), the list of problems and undo work the same, on the same map. The selected thing, the tool and the place on the map stay the same when the view changes. A click on a problem moves the camera there. A map with errors opens too, to find the mistake.
 
 | Input in 3D | What it does |
 |---|---|
@@ -187,7 +190,7 @@ The button "3D" shows the map with the real models, and "2D" goes back to the fl
 - The blue and red marks are drawn on top of everything. So the mark of a thing behind the house can be seen, but the thing itself is hidden: turn the camera.
 - Only in 2D: the screenshot, with "Set scale" and "Move picture", and the scale bar.
 - It opens above the place that the flat map showed, but never nearer than 50 m.
-- "Ride" goes along the selected road; without one, along the road nearest to the garage exit. A ride is only for looking: the panel, the problems and the keys are off. The eye is 1.5 m above the road, 60 km/h, on the right side. "Stop" stands still, drag turns the head, the slider jumps to a place, "From above" goes back to editing at that place. On a hill or a bridge the free view then stays at that height or above it, until "From above" is pressed at a lower place or the 3D view is opened again.
+- "Ride" goes along the selected road; without one, along the road nearest to the garage exit. A ride is only for looking: the panel, the problems and the keys are off, and the tray is gone. The eye is 1.5 m above the road, 60 km/h, on the right side. "Stop" stands still, drag turns the head, the slider jumps to a place, "From above" goes back to editing at that place. On a hill or a bridge the free view then stays at that height or above it, until "From above" is pressed at a lower place or the 3D view is opened again.
 - If the browser has no WebGL or a model file is missing, a note says so and the flat map stays.
 - An unknown name in the map is a red box of 1 m.
 - Different from the game, or not decided there yet: a hole is a dark patch, a raised road has plain sides down to the ground, a bridge has no pillars or rails, a gate is a plain frame 5 m high, the land is flat at height 0, the garage and house stand 5 mm higher, and the seed of rocks and grass changes nothing.
@@ -204,7 +207,7 @@ cp ../buildrideroam/public/kit.glb public/models/
 - Not `../3d-research/map/kit.glb`: that is another version.
 - `src/plant.ts` is `../buildrideroam/src/plant.ts` with two changes to keep: `recipeNames` with its helper `recipesOf`, and `randomOf` from the game's `layout.ts` inside the file instead of an import.
 
-The pictures are made from the models, into `public/pictures/top.webp` (the flat map) and `cards.webp` (the things from the front, for a later step). Make them again when a model, `src/plant.ts` or the list of assets changes:
+The pictures are made from the models, into `public/pictures/top.webp` (the flat map) and `cards.webp` (the things from the front, on the cards of the tray). Make them again when a model, `src/plant.ts` or the list of assets changes:
 
 1. `npm run dev`, then open http://localhost:5175/pictures.html. This page is not part of the build.
 2. Save both files with the two links into `public/pictures/`.

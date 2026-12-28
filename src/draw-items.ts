@@ -16,6 +16,7 @@ const MANY = 2000 // objects: up to these, pictures start where the squares end.
 const TREE_ALPHA = 0.75 // a hole, gate or wall under a tree stays visible
 const SPRITE = 64 // pixels, radius of the crown picture
 const CROWN = 'rgba(46, 125, 50, 0.16)'
+export const GATE_COLOUR = '#7b1fa2'
 const ERROR_LINES: [colour: string, width: number][] = [['#fff', 4], ['#d50000', 2]]
 const CELLS = new Map(Object.keys(TOP.metres).map((name, i) => [name, cellAt(i, TOP.cell, TOP.columns)]))
 
@@ -147,14 +148,14 @@ export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: num
     ctx.beginPath()
     ctx.moveTo(-deep / 2 - 12, 0)
     ctx.lineTo(deep / 2 + 4, 0)
-    ctx.strokeStyle = '#7b1fa2'
+    ctx.strokeStyle = GATE_COLOUR
     ctx.lineWidth = 3
     ctx.stroke()
     ctx.beginPath()
     ctx.moveTo(deep / 2 + 14, 0)
     ctx.lineTo(deep / 2 + 3, -7)
     ctx.lineTo(deep / 2 + 3, 7)
-    ctx.fillStyle = '#7b1fa2'
+    ctx.fillStyle = GATE_COLOUR
     ctx.fill()
     if (id === selected) {
       ctx.strokeStyle = '#1565c0'

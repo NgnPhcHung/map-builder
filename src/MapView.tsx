@@ -16,6 +16,8 @@ import { Panel, keepFocus } from './Panel.tsx'
 import { boxOf, createChecker } from './problems.ts'
 import { Problems } from './Problems.tsx'
 import type { Storage } from './store.ts'
+import { Tray } from './Tray.tsx'
+import type { TrayState } from './Tray.tsx'
 import { GARAGE, HIT, SLOP, middleOfBox } from './view.ts'
 import type { Middle, ViewControls } from './view.ts'
 import type { View3d } from './View3d.tsx'
@@ -24,6 +26,7 @@ type FlatControls = ViewControls & { load: (file: Blob) => void }
 
 export function MapView({ storage }: { storage: Storage }) {
   const rootRef = useRef<HTMLElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const positionRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -43,6 +46,7 @@ export function MapView({ storage }: { storage: Storage }) {
   const [note, setNote] = useState('')
   const loading3d = useRef(false)
   const [riding, setRiding] = useState(false)
+  const [tray, setTray] = useState<TrayState>({ folded: false, screenshot: false })
   // For the key listener: no key works on the map during a ride
   const ridingRef = useRef(false)
 
@@ -62,10 +66,14 @@ export function MapView({ storage }: { storage: Storage }) {
     // The screenshot is flat: its two tools have nothing to do in 3D
     const { tool } = editor.getSnapshot()
     if (tool === 'scale' || tool === 'picture') editor.setTool('select')
+    // 3D has no Screenshot tab: if it was open, Select is
+    setTray((open) => ({ ...open, screenshot: false }))
     setView({ Shown: loaded.View3d, start })
   }
   const close3d = (text = '') => {
     const middle = view3d.current?.middle()
+    // A ride hides the tray and `show` needs the real height of the stage. Not flushSync: 3D also calls this from an effect
+    rootRef.current?.classList.remove('riding')
     if (middle) flat.current?.show(middle)
     ride(false)
     setView(undefined)
@@ -99,9 +107,9 @@ export function MapView({ storage }: { storage: Storage }) {
 
   // The camera lives here, not in React state: moving the map renders nothing again.
   useEffect(() => {
-    const root = rootRef.current, canvas = canvasRef.current
+    const root = rootRef.current, stage = stageRef.current, canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
-    if (!root || !canvas || !ctx) return
+    if (!root || !stage || !canvas || !ctx) return
     let camera: Camera = { zoom: 1, panX: 0, panY: 0 }
     let width = 0, height = 0
     let frame = 0
@@ -165,6 +173,10 @@ export function MapView({ storage }: { storage: Storage }) {
       if (box) show(cameraAt(middleOfBox(box, width, height, 100, Math.max(camera.zoom, 8))))
     }
     const load = (file: Blob) => {
+      // The fields and messages of the screenshot are in its tab, also for a picture that came by paste or drop
+      setTray({ folded: false, screenshot: true })
+      const { tool } = editor.getSnapshot()
+      if (tool !== 'scale' && tool !== 'picture') editor.setTool('select')
       const [minX, minZ] = screenToWorld(camera, 0, 0)
       const [maxX, maxZ] = screenToWorld(camera, width, height)
       void picture.load(file, { minX, maxX, minZ, maxZ })
@@ -183,9 +195,9 @@ export function MapView({ storage }: { storage: Storage }) {
       load,
       middle,
       show: (next) => {
-        // The canvas is still hidden: it comes back with the size of the page
-        width = root.clientWidth
-        height = root.clientHeight
+        // The canvas is still hidden: it comes back with the size of the stage
+        width = stage.clientWidth
+        height = stage.clientHeight
         show(cameraAt(next))
       },
       isPressed: () => drag !== undefined,
@@ -397,8 +409,13 @@ export function MapView({ storage }: { storage: Storage }) {
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
 
-    root.addEventListener('wheel', onWheel, { passive: false })
-    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) root.addEventListener(type, onGesture)
+    // Over the tray the wheel scrolls its cards. A pinch there must still not zoom the page
+    const keepPage = (event: Event) => {
+      if (!(event instanceof WheelEvent) || event.ctrlKey) event.preventDefault()
+    }
+    for (const type of ['wheel', 'gesturestart', 'gesturechange']) root.addEventListener(type, keepPage, { passive: false })
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) stage.addEventListener(type, onGesture)
     canvas.addEventListener('pointerdown', onDown)
     canvas.addEventListener('pointermove', onMove)
     canvas.addEventListener('pointerup', onUp)
@@ -417,8 +434,9 @@ export function MapView({ storage }: { storage: Storage }) {
       window.removeEventListener('blur', onBlur)
       observer.disconnect()
       density?.removeEventListener('change', onDensity)
-      root.removeEventListener('wheel', onWheel)
-      for (const type of ['gesturestart', 'gesturechange', 'gestureend']) root.removeEventListener(type, onGesture)
+      for (const type of ['wheel', 'gesturestart', 'gesturechange']) root.removeEventListener(type, keepPage)
+      stage.removeEventListener('wheel', onWheel)
+      for (const type of ['gesturestart', 'gesturechange', 'gestureend']) stage.removeEventListener(type, onGesture)
       canvas.removeEventListener('pointerdown', onDown)
       canvas.removeEventListener('pointermove', onMove)
       canvas.removeEventListener('pointerup', onUp)
@@ -429,26 +447,37 @@ export function MapView({ storage }: { storage: Storage }) {
 
   return (
     <main ref={rootRef} className={riding ? 'riding' : undefined}>
-      <canvas ref={canvasRef} hidden={view !== undefined} aria-label='Map, top view. The garage is locked.' />
-      {view && <view.Shown editor={editor} checker={checker} start={view.start} controls={view3d} ride={ride} showPlace={showPlace} fail={close3d} />}
-      <Panel editor={editor}>
-        <Files editor={editor} find={find} show={checker.show} saved={saved} off={storage.off} notice={storage.notice} />
-        {!view && <PictureFields editor={editor} picture={picture} load={(file) => flat.current?.load(file)} />}
-      </Panel>
-      <nav aria-label='Zoom' onMouseDown={keepFocus}>
-        <button type='button' aria-label='Zoom in' onClick={() => shown()?.zoom(1.5)}>+</button>
-        <button type='button' aria-label='Zoom out' onClick={() => shown()?.zoom(1 / 1.5)}>−</button>
-        <button type='button' onClick={() => shown()?.fit()}>Fit to garage</button>
-        {/* One button for both, so it keeps the focus. A double click switches only once */}
-        <button type='button' className='switch' onClick={(event) => { if (event.detail <= 1) view ? close3d() : void open3d() }}>{view ? '2D' : '3D'}</button>
-      </nav>
-      <p role='status' className='note'>{note}</p>
-      <Problems problems={problems} pick={(id) => shown()?.goTo(id)} />
-      <div className='scale' hidden={view !== undefined}>
-        <span ref={lengthRef} />
-        <div ref={barRef} />
+      <div ref={stageRef} className='stage'>
+        <canvas ref={canvasRef} hidden={view !== undefined} aria-label='Map, top view. The garage is locked.' />
+        {view && <view.Shown editor={editor} checker={checker} start={view.start} controls={view3d} ride={ride} showPlace={showPlace} fail={close3d} />}
+        <Panel editor={editor}>
+          <Files editor={editor} find={find} show={checker.show} saved={saved} off={storage.off} notice={storage.notice} />
+        </Panel>
+        <nav aria-label='Zoom' onMouseDown={keepFocus}>
+          <button type='button' aria-label='Zoom in' onClick={() => shown()?.zoom(1.5)}>+</button>
+          <button type='button' aria-label='Zoom out' onClick={() => shown()?.zoom(1 / 1.5)}>−</button>
+          <button type='button' onClick={() => shown()?.fit()}>Fit to garage</button>
+          {/* One button for both, so it keeps the focus. A double click switches only once */}
+          <button type='button' className='switch' onClick={(event) => { if (event.detail <= 1) view ? close3d() : void open3d() }}>{view ? '2D' : '3D'}</button>
+        </nav>
+        <p role='status' className='note'>{note}</p>
+        <Problems
+          problems={problems}
+          pick={(id) => {
+            // The click gives Select, also over the Screenshot tab
+            setTray((open) => ({ ...open, screenshot: false }))
+            shown()?.goTo(id)
+          }}
+        />
+        <div className='scale' hidden={view !== undefined}>
+          <span ref={lengthRef} />
+          <div ref={barRef} />
+        </div>
+        <div className='position' ref={positionRef} />
       </div>
-      <div className='position' ref={positionRef} />
+      <Tray editor={editor} tray={tray} setTray={setTray}>
+        {!view && <PictureFields editor={editor} picture={picture} load={(file) => flat.current?.load(file)} />}
+      </Tray>
     </main>
   )
 }

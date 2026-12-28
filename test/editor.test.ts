@@ -5,7 +5,7 @@ import type { Editor, Selection } from '../src/editor.ts'
 import type { Point, RoadPoint } from '../src/curve.ts'
 import { bridgesOf } from '../src/bridges.ts'
 import { exportMap, openFile } from '../src/files.ts'
-import { crownAt, turnOfRoad } from '../src/items.ts'
+import { GROUPS, crownAt, familyOf, turnOfRoad } from '../src/items.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
 import type { Road } from '../src/map-file.ts'
 import { roadOfHole } from '../src/road-shape.ts'
@@ -583,4 +583,24 @@ test('where two roads cross at one height, the road on top still gives the turn'
   const { press, holes, roadsUnderHoles } = holesOn(roads)
   press([1.65, 0], { road: 'dirt' })
   assert.deepEqual([roadsUnderHoles(), holes().map(({ turn }) => turn)], [['dirt'], [turnOfRoad(roads[1].points, [1.65, 0])]])
+})
+
+test('another group of the Object tool takes its first kind, so a click places what is shown', () => {
+  const editor = createEditor()
+  const kind = () => editor.getSnapshot().kind
+  const [first, second] = GROUPS.find(({ group }) => group === 'rock')!.kinds
+  editor.setTool('object')
+  editor.setScatterGroup('rock')
+  assert.equal(kind(), first)
+  click(editor, [20, 20])
+  assert.equal(familyOf(editor.getSnapshot().map.objects[0].asset), first)
+  // A kind of the shown group stays
+  editor.setKind(second)
+  editor.setScatterGroup('rock')
+  assert.equal(kind(), second)
+  // Also with Random on: one card is marked when it goes off again
+  editor.setRandom(true)
+  editor.setScatterGroup('bush')
+  editor.setRandom(false)
+  assert.equal(kind(), GROUPS.find(({ group }) => group === 'bush')!.kinds[0])
 })
