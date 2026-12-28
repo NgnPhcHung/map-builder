@@ -15,7 +15,7 @@ import { areaOf } from './walls.ts'
 export type Line3 = [number, number, number][]
 
 const LIFT = 0.05 // metres above its place, so that the line is not inside the surface
-const PARTS = 32 // of a circle
+export const PARTS = 32 // of a circle
 const SMALLEST = 0.5 // metres, the radius of the mark of a thing
 // The places of a circle of radius 1, found once
 const UNIT = Array.from({ length: PARTS + 1 }, (_, i): [number, number] => {

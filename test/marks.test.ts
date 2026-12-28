@@ -174,3 +174,20 @@ test('the handle of the turn and the (+) of a road are found, and not while anot
   assert.deepEqual(shown(), [])
   marks.dispose()
 })
+
+test('the rings of chosen objects, and only they, grow to 10 pixels in the shader', () => {
+  const editor = createEditor(mapOf({ objects: [rock('a', 30), rock('b', 40)] }))
+  const marks = createMarks()
+  const { material } = lines(marks, 'selected')
+  const least = () => {
+    marks.update(editor.getSnapshot(), new Set(), [], undefined, false)
+    return material.uniforms.least?.value
+  }
+  // Three.js can change its shader: then these texts are not found and the rings stay small
+  assert.match(material.vertexShader, /vec3 grown\([\s\S]*vec4\( grown\( instanceStart \), 1\.0 \)[\s\S]*vec4\( grown\( instanceEnd \), 1\.0 \)/)
+  editor.choose(['a', 'b'])
+  assert.equal(least(), 10)
+  editor.select('a')
+  assert.equal(least(), 0)
+  marks.dispose()
+})

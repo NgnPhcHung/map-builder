@@ -115,7 +115,6 @@ const cardMetres: Readonly<Record<string, number>> = {
   Plate_Mix: 4,
 }
 
-/** From straight above, +X to the right. `metres`: the side of the square that a picture shows at scale 1, with the foot of the thing in its middle. */
 /** Where the leaves of each tree are in the picture from above: one circle, its middle from the foot at turn 0, in metres at scale 1. */
 export const LEAVES: Readonly<Record<string, { x: number; z: number; radius: number }>> = {
   Tree_Flame: { x: -0.03, z: 0.05, radius: 4.35 },
@@ -128,6 +127,7 @@ export const LEAVES: Readonly<Record<string, { x: number; z: number; radius: num
   Tree_Banana: { x: 0.2, z: -0.33, radius: 1.76 },
 }
 
+/** From straight above, +X to the right. `metres`: the side of the square that a picture shows at scale 1, with the foot of the thing in its middle. */
 export const TOP = { file: 'pictures/top.webp', cell: 256, columns: 8, metres: topMetres }
 
 /** From the front and above. `metres`: the width at scale 1, for the text on a card. */

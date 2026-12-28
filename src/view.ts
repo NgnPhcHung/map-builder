@@ -31,6 +31,10 @@ export const GARAGE: Box = {
 
 export type Pixel = readonly [x: number, y: number] // on the picture, from its top left corner
 
+/** The place of the picture nearest to `at`. A box ends there, so that it takes only objects that are seen. */
+export const inPicture = ([x, y]: Pixel, { clientWidth, clientHeight }: { clientWidth: number; clientHeight: number }): Pixel =>
+  [Math.min(Math.max(x, 0), clientWidth), Math.min(Math.max(y, 0), clientHeight)]
+
 /** The ids of the objects whose foot, where `foot` sees it on the picture, is inside the box from `a` to `b`. */
 export function idsInBox(objects: readonly MapObject[], foot: (object: MapObject) => Pixel | undefined, [ax, ay]: Pixel, [bx, by]: Pixel): string[] {
   const left = Math.min(ax, bx), right = Math.max(ax, bx), top = Math.min(ay, by), bottom = Math.max(ay, by)

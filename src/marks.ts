@@ -9,7 +9,7 @@ import type { Point, RoadPoint } from './curve.ts'
 import type { EditorState } from './editor.ts'
 import { GRIP, handlesOf } from './handles.ts'
 import type { Handle } from './handles.ts'
-import { errorLines, mouseLines, ringOf, selectedLines } from './mark-lines.ts'
+import { PARTS, errorLines, mouseLines, ringOf, selectedLines } from './mark-lines.ts'
 import type { Line3 } from './mark-lines.ts'
 import { HIT } from './view.ts'
 
@@ -21,6 +21,21 @@ const GAP = 14, ARROW = 60, HEAD = 12 // pixels: from the ball to the arrow, its
 const ON_TOP = 10 // renderOrder, after all of the scene
 // Transparent things are drawn last, so nothing of the scene is painted over a mark
 const LOOK = { depthTest: false, depthWrite: false, transparent: true }
+// For the vertex shader of a line: the place of a ring of mark-lines, moved out from the middle of the ring until its radius is `least` pixels.
+// The middle and the radius are found from one of the PARTS parts of the ring, the one that is drawn
+const GROWN = `
+uniform float least;
+vec3 grown( const in vec3 place ) {
+  if ( least == 0.0 ) return place;
+  vec2 part = instanceEnd.xz - instanceStart.xz;
+  vec2 middle = 0.5 * ( instanceStart.xz + instanceEnd.xz ) + ${0.5 / Math.tan(Math.PI / PARTS)} * vec2( - part.y, part.x );
+  float radius = ${0.5 / Math.sin(Math.PI / PARTS)} * length( part );
+  float depth = - ( modelViewMatrix * vec4( middle.x, place.y, middle.y, 1.0 ) ).z;
+  float grow = max( 1.0, 2.0 * least * depth / ( projectionMatrix[ 1 ][ 1 ] * resolution.y * radius ) );
+  vec2 to = middle + grow * ( place.xz - middle );
+  return vec3( to.x, place.y, to.y );
+}
+`
 
 export type Marks = {
   root: Object3D
@@ -68,6 +83,13 @@ export function createMarks(): Marks {
     return { object, set }
   }
   const selected = createLines('selected', BLUE)
+  // The rings of chosen objects grow on the graphics card: each by its own distance, and nothing is made anew when the camera moves
+  const { material } = selected.object
+  material.uniforms.least = { value: 0 }
+  material.vertexShader = material.vertexShader
+    .replace('void main() {', `${GROWN}void main() {`)
+    .replace('vec4( instanceStart, 1.0 )', 'vec4( grown( instanceStart ), 1.0 )')
+    .replace('vec4( instanceEnd, 1.0 )', 'vec4( grown( instanceEnd ), 1.0 )')
   const bad = createLines('errors', RED)
   const atMouse = createLines('mouse', BLUE)
   let leftOut: string | undefined // the selected thing, when the red lines are without it
@@ -132,6 +154,8 @@ export function createMarks(): Marks {
       shown = held && !turning ? undefined : { state, bridges }
       const { map, selection, chosen: group, tool, painting, grassPainting, draft } = state
       selected.set([map, selection, bridges, group], () => selectedLines(map, selection, bridges, group))
+      // The lines are rings around objects only with a chosen group
+      material.uniforms.least.value = group.length ? LEAST : 0
       atMouse.set([tool, painting, grassPainting, draft, mouse], () => mouseLines(state, mouse))
       const own = selection?.road ?? selection?.item
       // The kind too: a road and an object can have one id

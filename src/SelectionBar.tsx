@@ -148,7 +148,8 @@ export function SelectionBar({ editor, copy }: { editor: Editor; copy: () => voi
           {tool === 'select' && <button type='button' aria-keyshortcuts='Escape' onClick={() => editor.escape()}>Done</button>}
         </div>
       )}
-      {chosen.length > 0 && <p>{chosen.length} objects</p>}
+      {/* Always in the page, so that a screen reader hears each new number */}
+      <p role='status'>{chosen.length > 0 && `${chosen.length} objects`}</p>
       {(road || found) && <p>{road ? 'Drag a point to move it. Double click the road to add a point. Delete removes the point or road.' : 'Drag to move. Delete removes it.'}</p>}
       {road && <RoadFields editor={editor} road={road} roads={map.roads} point={selection?.point} />}
       {found && <ItemFields editor={editor} found={found} pair={map.gates.length === 2} />}

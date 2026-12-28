@@ -20,7 +20,7 @@ import { SelectionBar } from './SelectionBar.tsx'
 import type { Storage } from './store.ts'
 import { Tray } from './Tray.tsx'
 import type { TrayState } from './Tray.tsx'
-import { GARAGE, HIT, SLOP, idsInBox, middleOfBox, showBox } from './view.ts'
+import { GARAGE, HIT, SLOP, idsInBox, inPicture, middleOfBox, showBox } from './view.ts'
 import type { Middle, Pixel, ViewControls } from './view.ts'
 import type { View3d } from './View3d.tsx'
 
@@ -408,7 +408,7 @@ export function MapView({ storage }: { storage: Storage }) {
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y
       if (drag.box) {
         drag.box.moved ||= Math.hypot(dx, dy) > SLOP
-        if (drag.box.moved) showBox(boxRef.current, drag.box.from, [mouse.x, mouse.y])
+        if (drag.box.moved) showBox(boxRef.current, drag.box.from, inPicture([mouse.x, mouse.y], canvas))
         return showPosition()
       }
       if (drag.picture) {
@@ -449,7 +449,7 @@ export function MapView({ storage }: { storage: Storage }) {
       // A click is a click, also with Shift
       if (!moved) return void editor.press(screenToWorld(camera, from[0], from[1]), HIT / camera.zoom, time, event.altKey)
       const to = local(event.clientX, event.clientY)
-      editor.choose(idsInBox(editor.getSnapshot().map.objects, ({ x, z }) => worldToScreen(camera, [x, z]), from, [to.x, to.y]))
+      editor.choose(idsInBox(editor.getSnapshot().map.objects, ({ x, z }) => worldToScreen(camera, [x, z]), from, inPicture([to.x, to.y], canvas)))
     }
     const onLeave = () => {
       mouse = undefined

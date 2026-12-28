@@ -15,7 +15,7 @@ import type { Marks } from './marks.ts'
 import { heightOn, onLevel } from './pick.ts'
 import type { Seen } from './pick.ts'
 import { roadOfHole } from './road-shape.ts'
-import { HIT, SLOP, idsInBox, showBox } from './view.ts'
+import { HIT, SLOP, idsInBox, inPicture, showBox } from './view.ts'
 import type { Pixel, ViewControls } from './view.ts'
 
 const BESIDE = [[-5, 0], [5, 0], [0, -5], [0, 5]] // pixels: where Select looks too, for thin things
@@ -130,14 +130,14 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
       id: event.pointerId,
       move: afterSlop(x, y, (toX, toY) => {
         pulled = true
-        showBox(box, [x, y], [toX, toY])
+        showBox(box, [x, y], inPicture([toX, toY], canvas))
       }),
       end: (to) => {
         showBox(box)
         if (!to) return
         if (!pulled) return void click(x, y, event)
         camera.updateMatrixWorld()
-        editor.choose(idsInBox(editor.getSnapshot().map.objects, footOf, [x, y], to))
+        editor.choose(idsInBox(editor.getSnapshot().map.objects, footOf, [x, y], inPicture(to, canvas)))
       },
     }
   }

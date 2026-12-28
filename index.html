@@ -61,6 +61,8 @@
       .actions legend { float: left; padding: 0 4px 0 0; }
       .actions p { margin: 0; }
       .actions > p { flex: 1 1 200px; min-width: 0; }
+      /* Empty, it takes no room. Not display none: a screen reader would not hear it fill */
+      .actions > p:empty { position: absolute; }
       .actions label { white-space: nowrap; }
       button:focus-visible { outline: 3px solid #e65100; outline-offset: 1px; }
       .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px; }

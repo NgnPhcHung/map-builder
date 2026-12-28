@@ -156,6 +156,13 @@ test('the leaves of a coconut lean: they are clicked where the turn puts them', 
   }
 })
 
+test('the leaves are where their middle is in z too, and they grow with the scale', () => {
+  const banana = withThings(thing('banana', 'Tree_Banana', 0, 0))
+  assert.deepEqual(hitTest(banana, undefined, [0.2, -1.9], 0.5), { item: 'banana' })
+  assert.equal(hitTest(banana, undefined, [0.2, 1.7], 0.5), undefined)
+  assert.deepEqual(hitTest(withThings(thing('coconut', 'Tree_Coconut', 0, 0, 2)), undefined, [8.4, 0], 0.5), { item: 'coconut' })
+})
+
 test('between two trees the nearer middle of leaves wins', () => {
   const west = thing('west', 'Tree_Pine', 0, 0, 1.2), east = thing('east', 'Tree_Pine', 4, 0, 1.2)
   for (const map of [withThings(west, east), withThings(east, west)]) {
@@ -934,6 +941,20 @@ test('no room on the road gives a notice and no step; a hole off the roads too',
   }
 })
 
+test('the notice "No room for a copy" goes away with Delete, for one thing and for a group', () => {
+  // A road too short for a second hole, and two rocks too far apart for a second pair
+  const one = createEditor({ ...emptyMap(), roads: [asphalt('a', 10.6, [[-1, -30], [1, -30]])], holes: [holeAt('h', 0, -30)] })
+  one.select('h')
+  const group = createEditor(withThings(thing('a', 'Rock_Single_A', -1500, 0), thing('b', 'Rock_Single_A', 1500, 0)))
+  group.choose(['a', 'b'])
+  for (const [editor, text] of [[one, 'No room for a copy on this road'], [group, 'No room for a copy']] satisfies [Editor, string][]) {
+    editor.copy()
+    assert.equal(editor.getSnapshot().notice, text)
+    editor.remove()
+    assert.deepEqual([editor.getSnapshot().notice, editor.getSnapshot().canUndo], ['', true])
+  }
+})
+
 test('the copy of a hole stays on the road of the first one, under a bridge and on it', () => {
   const { bridges } = bridgesOf(crossing)
   // The lower road goes along x under the deck, which is 8 m wide around x = 0
@@ -1360,4 +1381,20 @@ test('an id twice in the map does not break the choice', () => {
   assert.equal(new Set(editor.getSnapshot().map.objects.slice(3).map(({ id }) => id)).size, 3)
   editor.remove()
   assert.equal(editor.getSnapshot().map.objects.length, 3)
+})
+
+test('a slanted row ends at the limit of the map, on the pulled line', () => {
+  const editor = createEditor(emptyMap(), seeded())
+  editor.setTool('row')
+  editor.setRowGap(20)
+  editor.press([1900, -60], 1, (time += 1000))
+  editor.paintTo([2400, 40])
+  editor.endDrag()
+  const { objects } = editor.getSnapshot().map
+  // 1 m of z for each 5 m of x; the next object would stand at x = 2017
+  assert.equal(objects.length, 6)
+  for (const { x, z } of objects) {
+    assert.ok(Math.abs(z - (-60 + (x - 1900) / 5)) < 1e-6, `${x} ${z}`)
+    assert.ok(x <= LIMITS.coordinate && Math.abs(z) <= LIMITS.coordinate, `${x} ${z}`)
+  }
 })

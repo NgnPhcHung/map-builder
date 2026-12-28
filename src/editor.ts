@@ -223,6 +223,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   const change = (patch: Partial<MapFile>) => {
     remember(map)
     map = { ...map, ...patch }
+    // An action that works ends the message of an earlier one
+    notice = ''
   }
   const withRoad = (id: string, patch: Partial<Road>) => map.roads.map((road) => (road.id === id ? { ...road, ...patch } : road))
   const selectedRoad = () => map.roads.find((road) => road.id === selection?.road)
@@ -242,7 +244,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     if (stroke.row) {
       // The whole row anew, from the press to here
       const room = LIMITS.objects - stroke.before.objects.length
-      const added = stroke.row(at, room)
+      // The real end: a limit on x and z one by one would turn the line. The row stops at the limit itself
+      const added = stroke.row(where, room)
       notice = added.length >= room ? `No more than ${LIMITS.objects} objects` : ''
       map = added.length ? { ...stroke.before, objects: stroke.before.objects.concat(added) } : stroke.before
     } else if (stroke.grass) {

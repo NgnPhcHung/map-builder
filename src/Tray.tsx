@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { ASSETS, GRASS_KINDS, HOLES, WALL_KINDS } from './assets.ts'
 import type { GrassKind } from './assets.ts'
@@ -187,6 +187,13 @@ export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray
   useEffect(() => {
     last.current[tabOf(tool)] = tool
   }, [tool])
+  const section = useRef<HTMLElement>(null)
+  const selectTab = useRef<HTMLButtonElement>(null)
+  // Read before this render reaches the page: it can take away Done or the card that has the focus
+  const held = section.current?.contains(document.activeElement)
+  useLayoutEffect(() => {
+    if (held && document.activeElement === document.body) selectTab.current?.focus()
+  })
 
   // The real distance of the scale is typed in the drawer, so it cannot be hidden with that tool
   const folded = tray.folded && tool !== 'scale'
@@ -203,10 +210,10 @@ export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray
   const { modes, cards, fields } = CONTENT[open]?.(editor, state) ?? {}
 
   return (
-    <section className='tray' aria-label='Tools' onMouseDown={keepFocus}>
+    <section ref={section} className='tray' aria-label='Tools' onMouseDown={keepFocus}>
       <div className='tabs'>
         {TABS.filter(([tab]) => flat || tab !== 'screenshot').map(([tab, label]) => (
-          <button key={tab} type='button' aria-pressed={open === tab} onClick={() => choose(tab)}>{label}</button>
+          <button key={tab} ref={tab === 'select' ? selectTab : undefined} type='button' aria-pressed={open === tab} onClick={() => choose(tab)}>{label}</button>
         ))}
         {isCardTool(tool) && <button type='button' className='done' onClick={() => editor.setTool('select')}>Done</button>}
         <button type='button' className='fold' aria-expanded={!folded} disabled={tool === 'scale'} onClick={() => setTray({ ...tray, folded: !folded })}>{folded ? 'Show' : 'Hide'}</button>
