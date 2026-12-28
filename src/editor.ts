@@ -1,6 +1,8 @@
 // The editor state outside React, as in dotto: subscribe and getSnapshot. Every change makes a new map.
 import { ASSETS, HOLES, WALL_KINDS } from './assets.ts'
 import type { Asset } from './assets.ts'
+import { UNEVEN } from './bridges.ts'
+import type { Bridge } from './bridges.ts'
 import { BRUSH_RADIUS, createStroke } from './brush.ts'
 import type { Brush, Density } from './brush.ts'
 import { alongOf, distanceToRoad, distanceToSegment, lineOf, stepsOf } from './curve.ts'
@@ -12,6 +14,7 @@ import { GROUPS, SEEDS, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall
 import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
+import { heightBeside, roadOfHole } from './road-shape.ts'
 import { nextStraight, otherSide, withKind } from './walls.ts'
 
 export type Surface = Road['surface']
@@ -226,6 +229,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     return size !== undefined && holeOnRoad(hole, size, roadLines())
   }
   const HOLE_OFF = 'A hole must be fully on one road'
+  const HOLE_UNDER = `${HOLE_OFF}, with no other road above it` // the 3D view
 
   /** The map with this object, hole, gate or wall in place of the one with its id. */
   const replaced = (next: MapObject | Hole | Gate | Wall): MapFile => {
@@ -289,25 +293,36 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   }
 
   /** One click of the Object, Hole, Gate or Wall tool. */
-  const place = (at: Point, tolerance: number) => {
+  const place = (at: Point, tolerance: number, seen: Selection | null | undefined, bridges: readonly Bridge[]) => {
     const [x, z] = at
     notice = ''
+    // In 3D `seen` is the road at the mouse, or null. Only a road under the click and as high as that one there takes a hole: the seen one, or one it joins in a junction
+    const seenRoad = map.roads.find(({ id }) => id === seen?.road)
+    const level = seenRoad && heightBeside(seenRoad, bridges, at)
+    const holeRoads = seen === undefined ? map.roads : roadsAt(map.roads, at).filter((road) => level !== undefined && Math.abs(heightBeside(road, bridges, at) - level) <= UNEVEN).reverse() // back to the order of the map, for roadsAt below
+    const belongs = (hole: Hole, roads: readonly Road[]) => {
+      const road = roadOfHole(hole, map.roads, bridges)
+      return road !== undefined && roads.includes(road)
+    }
+    const holeOff = seen === undefined ? HOLE_OFF : HOLE_UNDER
     if (tool === 'object' && randomOn) scatter(at)
     else if (tool === 'object') {
       if (map.objects.length >= LIMITS.objects) notice = `No more than ${LIMITS.objects} objects`
       else change({ objects: [...map.objects, newObject(kind, at, random)] })
     } else if (tool === 'hole' && randomOn) {
-      const added = randomHoles(map, at, random)
+      const added = randomHoles({ ...map, roads: holeRoads }, at, random).filter((hole) => seen === undefined || belongs(hole, holeRoads))
       if (map.holes.length >= LIMITS.holes) notice = `No more than ${LIMITS.holes} holes`
-      else if (!added.length) notice = HOLE_OFF
+      else if (!added.length) notice = holeOff
       else change({ holes: [...map.holes, ...added] })
     } else if (tool === 'hole') {
       // The road on top first; its direction is the turn of the hole
-      const hole = roadsAt(map.roads, at)
+      const near = roadsAt(holeRoads, at)
+      const hole = near
         .map((road): Hole => ({ id: crypto.randomUUID(), asset: holeKind, x, z, turn: turnOfRoad(road.points, at) }))
-        .find(holeFits)
+        // In 3D it must belong to the road that gave the turn, not to one above it
+        .find((next, i) => (seen === undefined ? holeFits(next) : belongs(next, [near[i]])))
       if (map.holes.length >= LIMITS.holes) notice = `No more than ${LIMITS.holes} holes`
-      else if (!hole) notice = HOLE_OFF
+      else if (!hole) notice = holeOff
       else change({ holes: [...map.holes, hole] })
     } else if (tool === 'wall') {
       if (map.walls.length >= LIMITS.walls) notice = `No more than ${LIMITS.walls} walls`
@@ -517,8 +532,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       emit()
     },
 
-    /** A main button press. `tolerance` is the hit size in metres. */
-    press: (where: Point, tolerance: number, time: number, erase = false): 'point' | 'item' | 'empty' | 'done' | 'stroke' => {
+    /** A main button press. `tolerance` is the hit size in metres. `seen` is what the 3D view shows at the mouse, for Select and Hole: null when it shows nothing for them there. `bridges` are the ones of that view, for Hole. */
+    press: (where: Point, tolerance: number, time: number, erase = false, seen?: Selection | null, bridges: readonly Bridge[] = []): 'point' | 'item' | 'empty' | 'done' | 'stroke' => {
       endDrag()
       if (tool === 'scale' || tool === 'picture') return 'done'
       const at = inside(where)
@@ -545,10 +560,10 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
         return 'done'
       }
       if (tool !== 'select') {
-        if (!double) place(at, tolerance)
+        if (!double) place(at, tolerance, seen, bridges)
         return 'done'
       }
-      const hit = hitTest(map, selection, where, tolerance)
+      const hit = seen === undefined ? hitTest(map, selection, where, tolerance) : (seen ?? undefined)
       if (double && hit?.road !== undefined && hit.point === undefined && hit.road === selection?.road) {
         insertPoint(hit.road, where)
         return 'done'
@@ -572,6 +587,21 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       const roads = withRoad(id, { points: road.points.with(point, withHeight(to, heightOf(road.points[point]))) })
       notice = tooMuch(roads) ?? ''
       if (!notice) map = { ...map, roads }
+      emit()
+    },
+
+    /** Sets the height of the selected point; all heights until endDrag are one undo step. */
+    dragHeight: (height: number) => {
+      if (selection?.point === undefined || !Number.isFinite(height)) return
+      drag ??= { before: map, selection }
+      const { road: id, point } = drag.selection
+      if (id === undefined || point === undefined) return
+      const road = map.roads.find((item) => item.id === id)
+      const next = Math.round(Math.min(Math.max(height, 0), LIMITS.height) * 10) / 10
+      // The same height keeps the same map, so that nothing is built again
+      if (!road || next === heightOf(road.points[point])) return
+      notice = ''
+      map = { ...map, roads: withRoad(id, { points: road.points.with(point, withHeight(road.points[point], next)) }) }
       emit()
     },
     endDrag,

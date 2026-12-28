@@ -172,6 +172,19 @@ export function roadMesh(road: Road, bridges: readonly Bridge[], colours: { road
   return mesh
 }
 
+/** The left and the right edge of the road, `lift` above it, at the same places as the corners of its mesh. */
+export function edgesOf(road: Road, bridges: readonly Bridge[], lift: number): Point3[][] {
+  const length = lengthOf(road)
+  const half = road.width / 2
+  if (!(half > 0) || !(length > 0)) return []
+  const own = bridges.filter((bridge) => bridge.road === road.id)
+  const stations = stationsOf(length, own)
+  return [-half, half].map((across) => stations.map((metres) => beside(pointAt(road, metres), across, topAt(road, own, metres) + lift)))
+}
+
+/** The height of the road beside the place `at`. */
+export const heightBeside = (road: Road, bridges: readonly Bridge[], at: Point, line = lineOf(road.points)): number => topAt(road, bridges, nearestOn(at, line, Infinity)?.metres ?? 0)
+
 /** The road that a hole lies on: the highest one that it is fully on. */
 export function roadOfHole(hole: Hole, roads: readonly Road[], bridges: readonly Bridge[]): Road | undefined {
   const size = HOLES.get(hole.asset)
@@ -182,11 +195,20 @@ export function roadOfHole(hole: Hole, roads: readonly Road[], bridges: readonly
     if (!(lengthOf(road) > 0)) continue
     const line = lineOf(road.points)
     if (!holeOnRoad(hole, size, [{ half: road.width / 2, line }])) continue
-    const top = topAt(road, bridges, nearestOn([hole.x, hole.z], line, Infinity)?.metres ?? 0)
+    const top = heightBeside(road, bridges, [hole.x, hole.z], line)
     // At the same height the later road wins: it is drawn over the earlier one
     if (!highest || top >= highest.top) highest = { road, top }
   }
   return highest?.road
+}
+
+/** The metres along its road for places of a hole. A place that is not beside the road has the metres of the middle of the hole. */
+export function metresOfHole(hole: Hole, road: Road): (x: number, z: number) => number {
+  const line = lineOf(road.points)
+  // The hole is fully on the road, so every corner is inside its width. A limit keeps the search short
+  const metresAt = (x: number, z: number, otherwise: number) => nearestOn([x, z], line, road.width)?.metres ?? otherwise
+  const middle = metresAt(hole.x, hole.z, 0)
+  return (x, z) => metresAt(x, z, middle)
 }
 
 /** The road to ride: the selected one, otherwise the one at the garage. Only roads longer than 0. */

@@ -146,6 +146,7 @@ The game has the house at a fixed place (`../buildrideroam/src/house-plan.ts:15`
 
 Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The details below are the design shown to Big Boss.
 
+- Two views of one map: the flat map (2D) and the 3D view. The tools work in both, with the same undo, see "3D view".
 - Screenshot: click two points and type the real distance, then move and turn the picture under the locked garage. It is never saved in the map file.
 - Road: click to add points, drag to correct them. Wall: click to place the start, then add pieces with buttons. The road curve comes from Three.js, same version as the game.
 - Brush: fills a painted area with mixed trees, rocks or grass, with random shape, turn and size, none on a road.
@@ -159,15 +160,31 @@ Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The deta
 
 ### 3D view (approved by Big Boss, 2026-12-28)
 
-The button "3D" shows the map with the real models. It is only for looking: nothing in the map can change there. A map with errors opens too, to find the mistake.
+The button "3D" shows the map with the real models, and "2D" goes back to the flat map. You can edit in both. The panel, the tools, the list of problems and undo work the same, on the same map. The selected thing, the tool and the place on the map stay the same when the view changes. A click on a problem moves the camera there. A map with errors opens too, to find the mistake.
 
-- Free view: drag turns, right button drag moves, wheel zooms. It opens above the place that the flat map showed, but never nearer than 50 m.
-- "Ride" goes along the selected road; without one, along the road nearest to the garage exit. The eye is 1.5 m above the road, 60 km/h, on the right side. "Stop" stands still, drag turns the head, the slider jumps to a place, "From above" goes back to the free view at that place. On a hill or a bridge the free view then stays at that height or above it, until "From above" is pressed at a lower place or the 3D view is opened again.
-- "Back to map" or Escape closes it. If the browser has no WebGL or a model file is missing, a note says so and the flat map stays.
+| Input in 3D | What it does |
+|---|---|
+| Left click or drag | The chosen tool, as in 2D. Select on empty ground moves the map, as in 2D |
+| Right drag, or Ctrl or Cmd + drag | Turns the camera |
+| Middle drag, or Space + drag | Moves the map |
+| Wheel, pinch | Zoom |
+| Click on a tree, rock or wall | Selects what is seen under the mouse, not the ground behind it |
+| Road point | The selected road has a ball at the height of each point (on a bridge the road can be higher than its ball). Drag a ball to move the point. An arrow above the chosen ball: drag up or down for the height, 0 to 100 m, one undo step |
+| Brush, Grass | The circle lies on the ground. Alt still erases |
+| Undo, redo, Delete, Enter, Escape | As in 2D. Escape does not close 3D, the button "2D" does |
+
+- Objects, walls, roads, Brush and Grass are placed where the mouse meets the ground, also under a raised road. A hole goes on the road that you see, but not on a road that is under another one: the editor then says so and places nothing. A new gate takes its place from the road that you see and stands on the ground, also under a raised road. Where roads lie over each other, its turn and width can be those of the other road.
+- A dragged thing keeps its distance to the mouse, so it does not jump. A road point and a gate keep their height. A hole moves at the height where you took it: if you drag it off a raised road to a lower place, it is no longer under the mouse. A click on the sky does nothing.
+- While you drag a road point, the grass beside the road is not cut again. It follows when you release the button, so the drag stays quick.
+- The blue and red marks are drawn on top of everything. So the mark of a thing behind the house can be seen, but the thing itself is hidden: turn the camera.
+- Only in 2D: the screenshot, with "Set scale" and "Move picture", and the scale bar.
+- It opens above the place that the flat map showed, but never nearer than 50 m.
+- "Ride" goes along the selected road; without one, along the road nearest to the garage exit. A ride is only for looking: the panel, the problems and the keys are off. The eye is 1.5 m above the road, 60 km/h, on the right side. "Stop" stands still, drag turns the head, the slider jumps to a place, "From above" goes back to editing at that place. On a hill or a bridge the free view then stays at that height or above it, until "From above" is pressed at a lower place or the 3D view is opened again.
+- If the browser has no WebGL or a model file is missing, a note says so and the flat map stays.
 - An unknown name in the map is a red box of 1 m.
 - Different from the game, or not decided there yet: a hole is a dark patch, a raised road has plain sides down to the ground, a bridge has no pillars or rails, a gate is a plain frame 5 m high, the land is flat at height 0, the garage and house stand 5 mm higher, and the seed of rocks and grass changes nothing.
 - Grass: full shape up to 45 m from the camera, simple shape up to 200 m, then only the colour of the ground. Single plates have no simple shape: they keep the full one up to 200 m. Known limits: a third road at a junction cuts no blades, a very narrow bend keeps a few blades on its inner tip, a few blades can stand on the last 3 m of a road, and grass is also cut under a bridge.
-- Files: `src/View3d.tsx` (camera and buttons, loaded only when "3D" is pressed), `src/scene.ts` and `src/scene-grass.ts` (map to Three.js scene), `src/models.ts` (reads the model files), `src/road-shape.ts` (heights and shape of a road, without Three.js).
+- Files: `src/View3d.tsx` (camera and buttons, loaded only when "3D" is pressed), `src/tools3d.ts` (the mouse), `src/marks.ts` (balls, arrow and lines), `src/scene.ts` and `src/scene-grass.ts` (map to Three.js scene), `src/pick.ts` (what is under the mouse), `src/mark-lines.ts` (where the lines lie), `src/models.ts` (reads the model files), `src/road-shape.ts` (heights and shape of a road, without Three.js).
 
 The models and the tree code are copies. When `modeling` or the game changes them, copy them again from this folder and run `npm test`:
 

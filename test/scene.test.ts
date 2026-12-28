@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { BatchedMesh, Box3, InstancedMesh, LOD, Material, Matrix4, Mesh, MeshLambertMaterial, Object3D, Quaternion, ShaderLib, Vector3 } from 'three'
+import { BatchedMesh, Box3, Color, InstancedMesh, LOD, Material, Matrix4, Mesh, MeshLambertMaterial, Object3D, Quaternion, ShaderLib, Vector3 } from 'three'
 import type { BufferGeometry, Scene } from 'three'
 import { bridgesOf } from '../src/bridges.ts'
 import { lineOf } from '../src/curve.ts'
 import type { Point } from '../src/curve.ts'
-import type { MapFile, Road } from '../src/map-file.ts'
+import type { Grass, GrassSquare, MapFile, Road } from '../src/map-file.ts'
 import { loadModels } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
 import { plant } from '../src/plant.ts'
 import { topAt } from '../src/road-shape.ts'
-import { bladesOf, buildGrass, cutsOf } from '../src/scene-grass.ts'
+import { bladesOf, createGrass, cutsOf } from '../src/scene-grass.ts'
 import { buildScene } from '../src/scene.ts'
+import type { MapScene } from '../src/scene.ts'
 import { placesOf } from '../src/walls.ts'
 
 const read = async (file: ModelFile) => new Uint8Array(await readFile(new URL('../public/models/' + file, import.meta.url))).buffer
@@ -275,8 +277,14 @@ test('the two nearest road edges cut a square', () => {
   assert.deepEqual(reaches, [2.4, 1.9])
 })
 
+function grassOf(grass: readonly Grass[], roads: readonly Road[]): Object3D {
+  const { root, update } = createGrass(models.plates)
+  update(grass, roads)
+  return root
+}
+
 test('grass squares are in pieces of 32 m with a near, a far and no shape', () => {
-  const grass = buildGrass([{ asset: 'Grass_Field_High_A', plates: [[0, 0, 1], [7, 7, 0], [-1, 0, 0]] }, { asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0]] }], [road('r', [[-100, 2], [100, 2]])], models.plates)
+  const grass = grassOf([{ asset: 'Grass_Field_High_A', plates: [[0, 0, 1], [7, 7, 0], [-1, 0, 0]] }, { asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0]] }], [road('r', [[-100, 2], [100, 2]])])
   grass.updateMatrixWorld(true)
   const pieces = grass.children.map((piece) => {
     if (!(piece instanceof LOD)) throw new Error('not a LOD')
@@ -304,7 +312,7 @@ test('grass squares are in pieces of 32 m with a near, a far and no shape', () =
 })
 
 test('far away a mixed field is the low field', () => {
-  const [piece] = buildGrass([{ asset: 'Grass_Field_Mix_A', plates: [[0, 0, 0]] }], [], models.plates).children
+  const [piece] = grassOf([{ asset: 'Grass_Field_Mix_A', plates: [[0, 0, 0]] }], []).children
   assert.ok(piece instanceof LOD)
   const far = piece.levels[1].object
   assert.ok(far instanceof Mesh)
@@ -318,7 +326,7 @@ test('the ground of a grass square has its middle at 4 times column and row, plu
 })
 
 test('a road that only clips the corner square of a piece cuts it', () => {
-  const grass = buildGrass([{ asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0], [7, 7, 0]] }], [road('r', [[-1.5, -100], [-1.5, 100]], { width: 2 })], models.plates)
+  const grass = grassOf([{ asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0], [7, 7, 0]] }], [road('r', [[-1.5, -100], [-1.5, 100]], { width: 2 })])
   const mesh = grass.getObjectByProperty('isInstancedMesh', true)
   assert.ok(mesh instanceof InstancedMesh)
   assert.deepEqual([0, 1].map((i) => mesh.geometry.getAttribute('cutA').getW(i)), [Math.fround(1.4), 0])
@@ -328,7 +336,7 @@ test('the blade shader changes parts that the lambert shader has', () => {
   const { vertexShader, fragmentShader } = ShaderLib.lambert
   assert.ok(vertexShader.includes('#include <common>') && vertexShader.includes('#include <begin_vertex>'))
   assert.ok(fragmentShader.includes('#include <normal_fragment_begin>'))
-  const grass = buildGrass([{ asset: 'Grass_Plate_High_A', plates: [[0, 0, 0]] }], [], models.plates)
+  const grass = grassOf([{ asset: 'Grass_Plate_High_A', plates: [[0, 0, 0]] }], [])
   const mesh = grass.getObjectByProperty('isInstancedMesh', true)
   assert.ok(mesh instanceof Mesh)
   const material = materialOf(mesh)
@@ -414,7 +422,9 @@ test('dispose frees everything', () => {
     grass: [{ asset: 'Grass_Field_High_A', plates: [[10, 10, 0], [30, 10, 0]] }],
   })
   for (const map of [full, { ...full, gates: [{ id: 'g', x: 50, z: 20, height: 0, turn: 0, width: 10 }] }]) {
-    const { scene, dispose } = build(map)
+    const { scene, update, dispose } = build(map)
+    // After changes: more things than there was room for, then nothing, then the first map again
+    for (const other of [base, mapOf(), map]) update(other, bridgesOf(other.roads).bridges)
     const freed: number[] = []
     const watch = (listen: (on: () => void) => void) => {
       const i = freed.push(0) - 1
@@ -434,4 +444,306 @@ test('dispose frees everything', () => {
     dispose()
     assert.deepEqual(freed, freed.map(() => 1))
   }
+})
+
+// -- Changes in parts --
+
+const round = (values: ArrayLike<number>) => Array.from(values, (value) => Math.round(value * 1000) / 1000).join(',')
+
+/** The corners of the triangles in their order: where each is and its colour. */
+function shapeOf(geometry: BufferGeometry, from = 0, count = geometry.index?.count ?? geometry.getAttribute('position').count): string {
+  const corners = Array.from({ length: count }, (_, i) => geometry.index?.getX(from + i) ?? from + i)
+  return ['position', 'color']
+    .filter((name) => geometry.hasAttribute(name))
+    .map((name) => {
+      const attribute = geometry.getAttribute(name)
+      return createHash('sha1').update(round(corners.flatMap((i) => [attribute.getX(i), attribute.getY(i), attribute.getZ(i)]))).digest('hex').slice(0, 12)
+    })
+    .join(' ')
+}
+
+const lookOf = (material: Material) => `${material.polygonOffset ? material.polygonOffsetUnits : '-'} ${'color' in material && material.color instanceof Color ? material.color.getHexString() : '-'}`
+
+function instancesOf(mesh: InstancedMesh): string {
+  const matrix = new Matrix4()
+  const cuts = ['cutA', 'cutB'].filter((name) => mesh.geometry.hasAttribute(name)).map((name) => mesh.geometry.getAttribute(name))
+  return Array.from({ length: mesh.count }, (_, i) => {
+    mesh.getMatrixAt(i, matrix)
+    return `${round(matrix.premultiply(mesh.matrixWorld).elements)} ${round(cuts.flatMap((cut) => [cut.getX(i), cut.getY(i), cut.getZ(i), cut.getW(i)]))}`
+  }).sort().join(';')
+}
+
+/** A line for each thing in the batch: its shape, its place and the id behind it. */
+function batchedOf(batch: BatchedMesh, thingAt?: MapScene['thingAt']): string[] {
+  const shapes = new Map<number, string>()
+  const matrix = new Matrix4()
+  const lines: string[] = []
+  for (let i = 0; i < batch.maxInstanceCount; i++) {
+    let id: number
+    try {
+      id = batch.getGeometryIdAt(i)
+    } catch {
+      continue // a number without a thing
+    }
+    let shape = shapes.get(id)
+    if (!shape) {
+      const range = batch.getGeometryRangeAt(id)
+      assert.ok(range)
+      shapes.set(id, (shape = shapeOf(batch.geometry, range.indexStart, range.indexCount)))
+    }
+    batch.getMatrixAt(i, matrix)
+    lines.push(`thing ${shape} ${round(matrix.elements)} ${thingAt?.(i)}`)
+  }
+  assert.equal(lines.length, batch.instanceCount)
+  return lines
+}
+
+/** A sorted line for each part that is seen, so that two scenes can be compared. */
+function contentOf(scene: Scene, thingAt?: MapScene['thingAt']): string[] {
+  scene.updateMatrixWorld(true)
+  const lines: string[] = []
+  scene.traverseVisible((object) => {
+    if (object instanceof LOD) lines.push(`lod ${round(object.matrixWorld.elements)} ${object.levels.map(({ distance }) => distance)}`)
+    if (object instanceof BatchedMesh) lines.push(...batchedOf(object, thingAt))
+    else if (object instanceof Mesh) {
+      const level = object.parent instanceof LOD ? object.parent.levels.find((found) => found.object === object)?.distance : ''
+      const where = object instanceof InstancedMesh ? instancesOf(object) : round(object.matrixWorld.elements)
+      lines.push(`${object.parent?.name}/${object.name} ${level} ${object.renderOrder} ${lookOf(materialOf(object))} ${shapeOf(object.geometry)} ${where}`)
+    }
+  })
+  return lines.sort()
+}
+
+const seen = ({ scene, thingAt }: MapScene) => contentOf(scene, thingAt)
+
+/** From one map to the other by update, and back: always equal to a scene built new. */
+function same(before: MapFile, after: MapFile) {
+  assert.notDeepEqual(seen(build(after)), seen(build(before)), 'the change is not seen')
+  const kept = build(before)
+  for (const map of [after, before]) {
+    kept.update(map, bridgesOf(map.roads).bridges)
+    assert.deepEqual(seen(kept), seen(build(map)))
+  }
+}
+
+const rock = (id: string, x: number, z: number) => ({ id, asset: 'Rock_Single_A', x, z, turn: 0, scale: 1, seed: 0 })
+const pine = (id: string, x: number, z: number, seed: number) => ({ id, asset: 'Tree_Pine', x, z, turn: 0, scale: 1, seed })
+const gate = (id: string, x: number) => ({ id, x, z: -80, height: 0, turn: 0, width: 10 })
+
+// 'low' and 'over' cross, 'hill' has heights. The grass lies beside 'low', from x 0 to 80 and z 4 to 16
+const roads = {
+  low: road('low', [[-200, 0], [200, 0]]),
+  over: road('over', [[0, -200], [0, 200]]),
+  hill: road('hill', [[40, 100], [120, 100, 6], [200, 100]]),
+}
+const squares: GrassSquare[] = Array.from({ length: 60 }, (_, i) => [i % 20, 1 + Math.floor(i / 20), i % 4])
+const grassLists = {
+  high: { asset: 'Grass_Field_High_A', plates: squares.slice(0, 30) },
+  low: { asset: 'Grass_Plate_Low_A', plates: squares.slice(30) },
+}
+const base = mapOf({
+  roads: [roads.low, roads.over, roads.hill],
+  objects: [rock('a', 10, -20), rock('b', 20, -30), pine('c', 30, -40, 1), pine('d', 40, -50, 7)],
+  walls: [
+    { id: 'w', asset: 'Wall_Soil', x: 20, z: 40, turn: 0.5, pieces: ['Straight_A', 'Curve_Left'] },
+    { id: 'v', asset: 'Wall_Soil', x: -60, z: 60, turn: 0, pieces: ['Straight_B'] },
+  ],
+  holes: [
+    { id: 'cross', asset: 'Road_Pothole', x: 0, z: 0, turn: 0 },
+    { id: 'flat', asset: 'Road_Pothole', x: -60, z: 0, turn: 0 },
+    { id: 'up', asset: 'Road_Pothole_Giant', x: 120, z: 100, turn: 0.3 },
+  ],
+  gates: [gate('g', -100), gate('f', 100)],
+  grass: [grassLists.high, grassLists.low],
+})
+
+test('an object that moved, turned, came or went', () => {
+  const [a, b, c, d] = base.objects
+  for (const objects of [[{ ...a, x: 15 }, b, c, d], [a, { ...b, turn: 1 }, c, d], [a, b, c, d, rock('e', 50, -20)], [a, c, d]]) same(base, { ...base, objects })
+})
+
+test('an object of another kind or seed', () => {
+  const [a, b, c, d] = base.objects
+  same(base, { ...base, objects: [{ ...a, asset: 'Tree_Pine' }, b, c, d] })
+  same(base, { ...base, objects: [a, b, { ...c, seed: 9 }, d] })
+})
+
+test('a wall with one piece more, and a wall that went', () => {
+  const [w, v] = base.walls
+  same(base, { ...base, walls: [{ ...w, pieces: [...w.pieces, 'Straight_B'] }, v] })
+  same(base, { ...base, walls: [v] })
+})
+
+test('a road point that moved, with its bridge, holes and grass', () => {
+  same(base, { ...base, roads: [{ ...roads.low, points: [[-200, 0], [200, 5]] }, roads.over, roads.hill] })
+  // The road leaves the holes and the grass
+  same(base, { ...base, roads: [{ ...roads.low, points: [[-200, -30], [200, -30]] }, roads.over, roads.hill] })
+})
+
+test('while a thing is held the grass keeps the cut of the roads; after that the cut follows', () => {
+  const moved = { ...base, roads: [road('low', [[-200, -30], [200, -30]]), roads.over, roads.hill] }
+  const { bridges } = bridgesOf(moved.roads)
+  const kept = build(base)
+  const pieces = () => [...(kept.scene.getObjectByName('grass')?.children ?? [])]
+  const cut = pieces()
+  kept.update(moved, bridges, true)
+  assert.equal(pieces().length, cut.length)
+  assert.ok(pieces().every((piece, i) => piece === cut[i]))
+  kept.update(moved, bridges)
+  assert.deepEqual(seen(kept), seen(build(moved)))
+  // A grass stroke holds too: its squares are seen at once
+  const painted = { ...moved, grass: [grassLists.high] }
+  kept.update(painted, bridges, true)
+  assert.deepEqual(seen(kept), seen(build(painted)))
+})
+
+test('a road over the others instead of under', () => {
+  same(base, { ...base, roads: [roads.over, roads.low, roads.hill] })
+})
+
+test('a road that went, and one that came', () => {
+  same(base, { ...base, roads: [roads.low, roads.hill] })
+  same(base, { ...base, roads: [roads.over, roads.hill] })
+  same(base, { ...base, roads: [roads.low, roads.over, roads.hill, road('new', [[0, 10], [80, 10]])] })
+})
+
+test('a bridge that comes later', () => {
+  const kept = build(base)
+  const { bridges } = bridgesOf(base.roads)
+  assert.ok(bridges.length)
+  for (const found of [[], bridges]) {
+    kept.update(base, found)
+    assert.deepEqual(seen(kept), seen(buildScene(base, found, models)))
+  }
+})
+
+test('a hole that moved from a flat road to a deck', () => {
+  const [cross, flat, up] = base.holes
+  same(base, { ...base, holes: [cross, { ...flat, x: 0.5, z: 1.5 }, up] })
+  same(base, { ...base, holes: [cross, up] })
+})
+
+test('the second gate went; the last gate went: the house is back', () => {
+  const [first, second] = base.gates
+  same(base, { ...base, gates: [first] })
+  same({ ...base, gates: [first] }, { ...base, gates: [] })
+  same(base, { ...base, gates: [first, { ...second, turn: 1, width: 12 }] })
+})
+
+test('grass painted, erased, and of another kind', () => {
+  const { high, low } = grassLists
+  const { grass: _, ...bare } = base
+  // Painted in a piece that is there and in a new one
+  same(base, { ...base, grass: [{ ...high, plates: [...high.plates, [3, 5, 0], [40, 1, 0]] }, low] })
+  same(base, { ...base, grass: [high, { ...low, plates: low.plates.slice(5) }] })
+  same(base, { ...base, grass: [low] })
+  same(base, bare)
+  same(base, { ...base, grass: [{ asset: 'Grass_Plate_High_A', plates: high.plates }, low] })
+  same(base, { ...base, grass: [{ asset: 'Grass_Nothing', plates: high.plates.slice(0, 3) }, { ...high, plates: high.plates.slice(3) }, low] })
+})
+
+test('another map: full to empty and back', () => {
+  same(base, mapOf())
+  same(mapOf(), base)
+})
+
+test('a map with mistakes that is changed', () => {
+  const lost = { ...rock('o', 10, 20), asset: 'Tree_Nothing' }
+  const wall = { id: 'w', asset: 'Wall_Soil', x: 100, z: 100, turn: 0, pieces: ['Nothing'] }
+  const unknown = { id: 'h1', asset: 'Hole_Nothing', x: 30, z: 40, turn: 0 }
+  const pothole = (id: string, x: number, z: number) => ({ id, asset: 'Road_Pothole', x, z, turn: 0 })
+  const none = road('none', []), one = road('one', [[0, 0]]), two = road('two', [[5, 5], [5, 5]])
+  const thin = road('thin', [[0, -100], [100, -100]], { width: -1 })
+  const first = road('dup', [[-50, -150], [50, -150]]), second = road('dup', [[0, -200], [0, -120]])
+  const nothing = { asset: 'Grass_Nothing', plates: [[20, 20, 0] satisfies GrassSquare] }
+  // The same name in two lists, both in one piece
+  const twice = [{ asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0] satisfies GrassSquare] }, { asset: 'Grass_Plate_Low_A', plates: [[1, 0, 0] satisfies GrassSquare] }]
+  const broken = mapOf({
+    objects: [lost, rock('twin', 1, 1), rock('twin', 2, 2)],
+    walls: [wall],
+    holes: [unknown, pothole('h2', -50, -60), pothole('dup', -20, -150), pothole('dup', 20, -150)],
+    roads: [none, one, two, thin, first, second],
+    gates: [gate('g', -100), gate('g', 100)],
+    grass: [nothing, ...twice],
+  })
+  const [, twin, other] = broken.objects
+  same(broken, { ...broken, objects: [lost, twin, { ...other, x: 4 }] })
+  same(broken, { ...broken, roads: [{ ...none, points: [[0, 30], [20, 30]] }, { ...one, points: [[0, 0], [30, 0]] }, two, { ...thin, width: 8 }, first, second] })
+  same(broken, { ...broken, roads: [none, one, two, thin, { ...first, points: [[-50, -160], [50, -160]] }, second] })
+  same(broken, { ...broken, holes: [{ ...unknown, x: 35 }, pothole('dup', -20, -150)], gates: [], walls: [], grass: [twice[1]] })
+})
+
+test('more things and shapes than there was room for', () => {
+  const kinds = [...models.plants].slice(0, 4)
+  const many = Array.from({ length: 600 }, (_, i) => ({ id: `p${i}`, asset: kinds[i % kinds.length], x: (i % 30) * 10, z: Math.floor(i / 30) * 10, turn: i, scale: 1, seed: i % 59 }))
+  same(mapOf({ objects: many.slice(0, 1) }), mapOf({ objects: many }))
+})
+
+test('a change keeps the other parts and frees the old one', () => {
+  const a = road('a', [[0, 0], [100, 0]]), b = road('b', [[0, 500], [100, 500]])
+  const { scene, update } = build(mapOf({ roads: [a, b] }))
+  const kept = meshOf(scene, 'road:a:flat').geometry, old = meshOf(scene, 'road:b:flat').geometry
+  let freed = 0
+  old.addEventListener('dispose', () => freed++)
+  update(mapOf({ roads: [a, { ...b, points: [[0, 500], [100, 510]] }] }), [])
+  assert.equal(meshOf(scene, 'road:a:flat').geometry, kept)
+  assert.notEqual(meshOf(scene, 'road:b:flat').geometry, old)
+  assert.equal(freed, 1)
+})
+
+test('what leaves the scene is freed, and nothing else', () => {
+  const [cross, flat, up] = base.holes
+  const [first, second] = base.gates
+  const { scene, update } = build(base)
+  const owned = () => {
+    const found = new Map<object, (on: () => void) => void>()
+    scene.traverse((object) => {
+      if (!(object instanceof Mesh)) return
+      const geometry: BufferGeometry = object.geometry
+      found.set(geometry, (on) => geometry.addEventListener('dispose', on))
+      const material = materialOf(object)
+      found.set(material, (on) => material.addEventListener('dispose', on))
+      if (object instanceof InstancedMesh) found.set(object, (on) => object.addEventListener('dispose', on))
+    })
+    return found
+  }
+  const before = owned(), freed = new Map<object, number>()
+  for (const [part, listen] of before) listen(() => freed.set(part, (freed.get(part) ?? 0) + 1))
+  update({
+    ...base,
+    roads: [roads.low, roads.over, { ...roads.hill, surface: 'dirt' }],
+    holes: [cross, { ...flat, x: -50 }, up],
+    gates: [first, { ...second, x: 90 }],
+    grass: [{ ...grassLists.high, plates: grassLists.high.plates.slice(1) }, grassLists.low],
+  }, bridgesOf(base.roads).bridges)
+  const after = owned()
+  for (const part of before.keys()) assert.equal(freed.get(part) ?? 0, after.has(part) ? 0 : 1)
+  assert.ok(freed.size >= 8)
+})
+
+test('the grass far from a changed road is not made again', () => {
+  const { root, update } = createGrass(models.plates)
+  const plates: GrassSquare[] = [[0, 1, 0], [40, 1, 0]]
+  const paint = (points: Road['points']) => update([{ asset: 'Grass_Plate_Low_A', plates: [...plates] }], [road('r', points)])
+  paint([[-10, 2], [20, 2]])
+  const [close, far] = root.children
+  // A height does not move the cut
+  paint([[-10, 2, 3], [20, 2]])
+  assert.equal(root.children[0], close)
+  assert.equal(root.children[1], far)
+  paint([[-10, 3], [20, 3]])
+  assert.equal(root.children.length, 2)
+  assert.ok(root.children.includes(far))
+  assert.ok(!root.children.includes(close))
+})
+
+test('an instance knows its thing', () => {
+  const wall = { id: 'w', asset: 'Wall_Soil', x: 20, z: 30, turn: 0.5, pieces: ['Straight_A', 'Curve_Left'] }
+  const map = mapOf({ objects: [rock('a', 1, 1)], walls: [wall], holes: [{ id: 'h', asset: 'Hole_Nothing', x: 0, z: 0, turn: 0 }] })
+  const { thingAt, update } = build(map)
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((i) => thingAt(i)), ['a', 'w', 'w', 'w', 'w', 'h', undefined])
+  update({ ...map, objects: [] }, [])
+  assert.equal(thingAt(0), undefined)
+  update({ ...map, objects: [rock('b', 2, 2)] }, [])
+  assert.equal(thingAt(0), 'b')
 })

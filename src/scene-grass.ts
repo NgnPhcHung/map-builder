@@ -1,6 +1,6 @@
 // The grass of the 3D view: the squares of one plate name in one piece of ground are one shape, drawn many times.
 import { BufferAttribute, BufferGeometry, DoubleSide, InstancedBufferAttribute, InstancedMesh, LOD, Matrix4, MeshLambertMaterial, Object3D } from 'three'
-import type { WebGLProgramParametersWithUniforms } from 'three'
+import type { Material, WebGLProgramParametersWithUniforms } from 'three'
 import { GRASS_SIZE } from './assets.ts'
 import { distanceToRoad, lineOf } from './curve.ts'
 import type { Point, RoadLine } from './curve.ts'
@@ -14,6 +14,7 @@ const GONE = 200
 const CLEAR = 0.4 // metres from the road edge without blades
 const CORNER = 2.83 // metres from the middle of a square to its corner
 const STEM = 0.3 // metres, a blade that starts higher is a loose seed head
+const BLADES = ['position', 'color', 'foot'] // the attributes of a plate that all its pieces share
 
 // -- Feet of the blades --
 
@@ -114,58 +115,127 @@ function changeShader(shader: WebGLProgramParametersWithUniforms) {
 
 const farOf = (name: string): string => (name.startsWith('Grass_Field_High_') ? 'Grass_Field_High_Far' : name.startsWith('Grass_Field_') ? 'Grass_Field_Low_Far' : name)
 
-function byPiece(squares: readonly GrassSquare[]): { x: number; z: number; squares: GrassSquare[] }[] {
-  const pieces = new Map<string, { x: number; z: number; squares: GrassSquare[] }>()
-  for (const square of squares) {
-    const column = Math.floor(square[0] / PIECE), row = Math.floor(square[1] / PIECE)
-    const key = `${column} ${row}`
-    let piece = pieces.get(key)
-    // x and z: the middle of the piece in metres
-    if (!piece) pieces.set(key, (piece = { x: (column + 0.5) * PIECE * GRASS_SIZE, z: (row + 0.5) * PIECE * GRASS_SIZE, squares: [] }))
-    piece.squares.push(square)
+type Line = { half: number; line: RoadLine }
+type Piece = { asset: string; x: number; z: number; squares: GrassSquare[] } // x, z: the middle of the piece in metres
+
+/** The squares of each plate name in each piece of ground. */
+function byPiece(grass: readonly Grass[]): Map<string, Piece> {
+  const pieces = new Map<string, Piece>()
+  for (const { asset, plates } of grass) {
+    for (const square of plates) {
+      const column = Math.floor(square[0] / PIECE), row = Math.floor(square[1] / PIECE)
+      const key = `${asset} ${column} ${row}`
+      let piece = pieces.get(key)
+      if (!piece) pieces.set(key, (piece = { asset, x: (column + 0.5) * PIECE * GRASS_SIZE, z: (row + 0.5) * PIECE * GRASS_SIZE, squares: [] }))
+      piece.squares.push(square)
+    }
   }
-  return [...pieces.values()]
+  return pieces
 }
 
-export function buildGrass(grass: readonly Grass[], roads: readonly Road[], plates: Models['plates']): Object3D {
-  const lines = roads.filter((road) => road.width > 0 && lengthOf(road) > 0).map((road) => ({ half: road.width / 2, line: lineOf(road.points) }))
+/** The lines of the roads that cut blades, each by all that its cut depends on. */
+function linesOf(roads: readonly Road[]): Map<string, Line> {
+  const lines = new Map<string, Line>()
+  for (const road of roads) {
+    if (!(road.width > 0 && lengthOf(road) > 0)) continue
+    // Without the heights: a road that only goes up or down cuts the same blades
+    let key = `${road.width} ${road.points.map(([x, z]) => `${x} ${z}`)}`
+    // Two equal roads take both cuts of a square
+    while (lines.has(key)) key += ' again'
+    lines.set(key, { half: road.width / 2, line: lineOf(road.points) })
+  }
+  // Where two roads are as near, the order of the cuts must not depend on the order of the list
+  return new Map([...lines].sort(([a], [b]) => (a < b ? -1 : 1)))
+}
+
+/** Whether a road can cut a square of the piece. */
+function reaches({ half, line }: Line, { x, z }: Piece): boolean {
+  const limit = half + CLEAR + CORNER + PIECE * GRASS_SIZE * Math.SQRT1_2
+  return distanceToRoad([x, z], line, limit) < limit
+}
+
+function lodOf(plate: BufferGeometry, far: BufferGeometry | undefined, piece: Piece, lines: readonly Line[], material: Material): LOD {
+  const matrix = new Matrix4()
+  const places = piece.squares.map(([column, row, turn]) => ({ x: (column + 0.5) * GRASS_SIZE, z: (row + 0.5) * GRASS_SIZE, turn: (turn * Math.PI) / 2 }))
+  // Only the roads that can reach a square of this piece: a full map has 100 roads and 20,000 squares
+  const reaching = lines.filter((line) => reaches(line, piece))
+  const cuts = places.map(({ x, z }) => cutsOf([x, z], reaching))
+  // The near and the far shape stand at the same squares, so they share the cuts
+  const cutOf = (side: 0 | 1) => new InstancedBufferAttribute(new Float32Array(cuts.flatMap((pair) => pair[side])), 4)
+  const cutA = cutOf(0), cutB = cutOf(1)
+  const planted = (of: BufferGeometry) => {
+    const blades = bladesOf(of)
+    const geometry = new BufferGeometry()
+    for (const name of BLADES) geometry.setAttribute(name, blades.getAttribute(name))
+    geometry.setAttribute('cutA', cutA).setAttribute('cutB', cutB).setIndex(blades.index)
+    const mesh = new InstancedMesh(geometry, material, places.length)
+    places.forEach(({ x, z, turn }, i) => mesh.setMatrixAt(i, matrix.makeRotationY(turn).setPosition(x - piece.x, 0, z - piece.z)))
+    return mesh
+  }
+  const lod = new LOD()
+  lod.position.set(piece.x, 0, piece.z)
+  lod.addLevel(planted(plate), 0)
+  if (far && far !== plate) lod.addLevel(planted(far), FAR)
+  lod.addLevel(new Object3D(), GONE)
+  return lod
+}
+
+function freePiece(lod: LOD, keepBlades: boolean) {
+  for (const { object } of lod.levels) {
+    if (!(object instanceof InstancedMesh)) continue
+    const geometry: BufferGeometry = object.geometry
+    // Other pieces draw the same blades: freed here, they would be sent to the graphics card again
+    if (keepBlades) {
+      for (const name of BLADES) geometry.deleteAttribute(name)
+      geometry.setIndex(null)
+    }
+    geometry.dispose()
+    object.dispose()
+  }
+}
+
+export function createGrass(plates: Models['plates']): { root: Object3D; update: (grass: readonly Grass[], roads: readonly Road[]) => void; dispose: () => void } {
   const material = new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide })
   material.onBeforeCompile = changeShader
   const root = new Object3D()
   root.name = 'grass'
-  const matrix = new Matrix4()
+  let made = new Map<string, { squares: readonly GrassSquare[]; lod: LOD }>()
+  let drawn = new Map<string, Line>()
+  let shown: readonly Grass[] | undefined
 
-  for (const { asset, plates: squares } of grass) {
-    const plate = plates.get(asset)
-    if (!plate) continue
-    const far = plates.get(farOf(asset))
-    for (const piece of byPiece(squares)) {
-      const places = piece.squares.map(([column, row, turn]) => ({ x: (column + 0.5) * GRASS_SIZE, z: (row + 0.5) * GRASS_SIZE, turn: (turn * Math.PI) / 2 }))
-      // Only the roads that can reach a square of this piece: a full map has 100 roads and 20,000 squares
-      const reaching = lines.filter(({ half, line }) => {
-        const limit = half + CLEAR + CORNER + PIECE * GRASS_SIZE * Math.SQRT1_2
-        return distanceToRoad([piece.x, piece.z], line, limit) < limit
-      })
-      const cuts = places.map(({ x, z }) => cutsOf([x, z], reaching))
-      // The near and the far shape stand at the same squares, so they share the cuts
-      const cutOf = (side: 0 | 1) => new InstancedBufferAttribute(new Float32Array(cuts.flatMap((pair) => pair[side])), 4)
-      const cutA = cutOf(0), cutB = cutOf(1)
-      const planted = (of: BufferGeometry) => {
-        const blades = bladesOf(of)
-        const geometry = new BufferGeometry()
-        for (const name of ['position', 'color', 'foot']) geometry.setAttribute(name, blades.getAttribute(name))
-        geometry.setAttribute('cutA', cutA).setAttribute('cutB', cutB).setIndex(blades.index)
-        const mesh = new InstancedMesh(geometry, material, places.length)
-        places.forEach(({ x, z, turn }, i) => mesh.setMatrixAt(i, matrix.makeRotationY(turn).setPosition(x - piece.x, 0, z - piece.z)))
-        return mesh
+  const update = (grass: readonly Grass[], roads: readonly Road[]) => {
+    const lines = linesOf(roads)
+    // The roads that came, went or have another line now: old and new places
+    const changed = [...[...lines].filter(([key]) => !drawn.has(key)), ...[...drawn].filter(([key]) => !lines.has(key))].map(([, line]) => line)
+    if (grass === shown && !changed.length) return
+    drawn = lines
+    shown = grass
+
+    const next: typeof made = new Map()
+    for (const [key, piece] of byPiece(grass)) {
+      const plate = plates.get(piece.asset)
+      if (!plate) continue
+      const old = made.get(key)
+      // A stroke makes new lists for each step, but keeps the plates of the other squares
+      const same = old && old.squares.length === piece.squares.length && old.squares.every((square, i) => square === piece.squares[i])
+      if (same && !changed.some((line) => reaches(line, piece))) next.set(key, old)
+      else {
+        const lod = lodOf(plate, plates.get(farOf(piece.asset)), piece, [...lines.values()], material)
+        root.add(lod)
+        next.set(key, { squares: piece.squares, lod })
       }
-      const lod = new LOD()
-      lod.position.set(piece.x, 0, piece.z)
-      lod.addLevel(planted(plate), 0)
-      if (far && far !== plate) lod.addLevel(planted(far), FAR)
-      lod.addLevel(new Object3D(), GONE)
-      root.add(lod)
     }
+    for (const [key, { lod }] of made) {
+      if (next.get(key)?.lod === lod) continue
+      root.remove(lod)
+      freePiece(lod, true)
+    }
+    made = next
   }
-  return root
+
+  const dispose = () => {
+    for (const { lod } of made.values()) freePiece(lod, false)
+    material.dispose()
+  }
+  return { root, update, dispose }
 }

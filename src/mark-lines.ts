@@ -1,0 +1,88 @@
+// The lines of the marks in the 3D view: the selected thing, the things with errors, and the mouse.
+import { ASSETS, HOLES } from './assets.ts'
+import type { Bridge } from './bridges.ts'
+import { lineOf } from './curve.ts'
+import type { Point } from './curve.ts'
+import { isPaintTool, isRoadTool } from './editor.ts'
+import type { EditorState, Selection } from './editor.ts'
+import { findItem } from './items.ts'
+import type { Found } from './items.ts'
+import { LIMITS } from './map-file.ts'
+import type { Gate, Hole, MapFile, MapObject, Wall } from './map-file.ts'
+import { edgesOf, metresOfHole, roadOfHole, topAt } from './road-shape.ts'
+import { areaOf } from './walls.ts'
+
+export type Line3 = [number, number, number][]
+
+const LIFT = 0.05 // metres above its place, so that the line is not inside the surface
+const PARTS = 32 // of a circle
+const SMALLEST = 0.5 // metres, the radius of the mark of a thing
+
+const onGround = (points: readonly Point[]): Line3 => points.map(([x, z]) => [x, LIFT, z])
+
+/** A closed circle. `heightAt` is the height of the surface under each of its places. */
+const circle = ([x, z]: Point, radius: number, heightAt: (x: number, z: number) => number = () => 0): Line3 =>
+  Array.from({ length: PARTS + 1 }, (_, i) => {
+    const angle = ((i % PARTS) / PARTS) * 2 * Math.PI
+    const px = x + radius * Math.cos(angle), pz = z + radius * Math.sin(angle)
+    return [px, heightAt(px, pz) + LIFT, pz]
+  })
+
+// The radius of the marks of the flat map
+const radiusOf = (metres: number) => Math.max(Math.min(metres, LIMITS.width), SMALLEST)
+
+const objectLine = ({ x, z, asset, scale }: MapObject) => circle([x, z], radiusOf((ASSETS.get(asset)?.radius ?? 0) * scale))
+/** The radius of the ring of a selected object: around the crown of a tree, so that the leaves do not hide it. */
+export const ringOf = ({ asset, scale }: MapObject) => {
+  const known = ASSETS.get(asset)
+  return radiusOf((known?.crown ?? known?.radius ?? 0) * scale)
+}
+const gateLine = ({ x, z, width, height }: Gate) => circle([x, z], radiusOf(width / 2), () => height)
+const wallLines = (wall: Wall) => areaOf(wall).shapes.map(({ points }) => onGround([...points, points[0]]))
+
+function holeLine(hole: Hole, { roads }: MapFile, bridges: readonly Bridge[]): Line3 {
+  const radius = radiusOf((HOLES.get(hole.asset)?.length ?? 0) / 2)
+  const road = roadOfHole(hole, roads, bridges)
+  if (!road) return circle([hole.x, hole.z], radius)
+  const metresOf = metresOfHole(hole, road)
+  return circle([hole.x, hole.z], radius, (x, z) => topAt(road, bridges, metresOf(x, z)))
+}
+
+function itemLines({ kind, value }: Found, map: MapFile, bridges: readonly Bridge[]): Line3[] {
+  if (kind === 'wall') return wallLines(value)
+  if (kind === 'hole') return [holeLine(value, map, bridges)]
+  return [kind === 'gate' ? gateLine(value) : circle([value.x, value.z], ringOf(value))]
+}
+
+export function selectedLines(map: MapFile, selection: Selection | undefined, bridges: readonly Bridge[]): Line3[] {
+  if (selection?.road !== undefined) {
+    const road = map.roads.find(({ id }) => id === selection.road)
+    return road ? edgesOf(road, bridges, LIFT) : []
+  }
+  const found = selection && findItem(map, selection.item)
+  return found ? itemLines(found, map, bridges) : []
+}
+
+/** `blue`: the selection. That one thing has blue lines, so it gets no red ones. */
+export function errorLines(map: MapFile, errors: ReadonlySet<string>, bridges: readonly Bridge[], blue?: Selection): Line3[] {
+  const selected: { id: string } | undefined = blue?.road !== undefined ? map.roads.find(({ id }) => id === blue.road) : blue && findItem(map, blue.item)?.value
+  // Each thing with the id, also when two have one id
+  const bad = <T extends { id: string }>(items: readonly T[]) => items.filter((item) => errors.has(item.id) && item !== selected)
+  return [
+    ...bad(map.roads).flatMap((road) => edgesOf(road, bridges, LIFT)),
+    ...bad(map.objects).map(objectLine),
+    ...bad(map.holes).map((hole) => holeLine(hole, map, bridges)),
+    ...bad(map.gates).map(gateLine),
+    ...bad(map.walls).flatMap(wallLines),
+  ]
+}
+
+/** The circle of the brush or of Grass around the mouse, or the road that is drawn. */
+export function mouseLines({ tool, painting, grassPainting, draft }: EditorState, mouse: Point | undefined): Line3[] {
+  if (isPaintTool(tool)) return mouse ? [circle(mouse, (tool === 'grass' ? grassPainting : painting).radius)] : []
+  if (!isRoadTool(tool)) return []
+  const end = draft.at(-1)
+  // Just after a click the mouse is on the last point
+  const points = end && mouse && (mouse[0] !== end[0] || mouse[1] !== end[1]) ? [...draft, mouse] : [...draft]
+  return points.length < 2 ? [] : [onGround(lineOf(points).samples)]
+}

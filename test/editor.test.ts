@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { MAX_STEPS, createEditor, emptyMap, hitTest } from '../src/editor.ts'
-import type { Editor } from '../src/editor.ts'
-import type { Point } from '../src/curve.ts'
+import type { Editor, Selection } from '../src/editor.ts'
+import type { Point, RoadPoint } from '../src/curve.ts'
+import { bridgesOf } from '../src/bridges.ts'
 import { exportMap, openFile } from '../src/files.ts'
+import { turnOfRoad } from '../src/items.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
+import type { Road } from '../src/map-file.ts'
+import { roadOfHole } from '../src/road-shape.ts'
 
 let time = 0
 /** A slow click, never part of a double click. */
@@ -307,4 +311,200 @@ test('heights stay after a neighbour is deleted, and after save and open', async
   const next = createEditor()
   await openFile(next, { size: text.length, text: async () => text })
   assert.deepEqual(points(next), [[0, -30, 6], [60, -30, 2]])
+})
+
+// -- What the 3D view saw --
+
+const rock = (id: string, x: number, z: number) => ({ id, asset: 'Rock_Single_A', x, z, turn: 0, scale: 1, seed: 0 })
+/** A road 'a' with a middle point 2 m high, and the given objects. */
+const climbing = (objects = [rock('o', 0, 0)]) => createEditor({ ...emptyMap(), roads: [{ id: 'a', surface: 'asphalt', width: 10.6, points: [[-60, -30], [0, -30, 2], [60, -30]] }], objects })
+
+test('press takes what was seen, not what is at the place', () => {
+  const editor = createEditor({ ...emptyMap(), objects: [rock('o', 0, 0), rock('t', 20, 0)] })
+  assert.equal(editor.press([0, 0], 1, 0, false, { item: 't' }), 'item')
+  assert.deepEqual(editor.getSnapshot().selection, { item: 't' })
+})
+
+test('null says that nothing was seen there, so a road above the place is not taken', () => {
+  const editor = createEditor({ ...emptyMap(), roads: [{ id: 'a', surface: 'asphalt', width: 10.6, points: [[-60, -30, 10], [0, -30, 10], [60, -30, 10]] }] })
+  editor.press([0, -30], 1, 1000, false, { road: 'a' })
+  const { map } = editor.getSnapshot()
+  assert.equal(editor.press([0, -30], 1, 2000, false, null), 'empty')
+  assert.equal(editor.getSnapshot().selection, undefined)
+  editor.dragTo([5, 5])
+  editor.endDrag()
+  assert.equal(editor.getSnapshot().map, map)
+  // Without `seen` nothing was looked at, so the place on the ground decides
+  editor.press([0, -30], 1, 3000, false, { road: 'a' })
+  assert.equal(editor.press([0, -30], 1, 4000), 'point')
+  assert.deepEqual(editor.getSnapshot().selection, { road: 'a', point: 1 })
+})
+
+test('a road point that was seen is dragged at once', () => {
+  const editor = climbing()
+  assert.equal(editor.press([5, 5], 1, 0, false, { road: 'a', point: 1 }), 'point')
+  editor.dragTo([2, -20])
+  editor.endDrag()
+  assert.deepEqual(points(editor)[1], [2, -20, 2])
+})
+
+test('two clicks on a seen road put a point in', () => {
+  // The rock is at the place, but the road was seen
+  const editor = climbing([rock('o', -30, -30)])
+  const press = (at: number) => editor.press([-30, -30], 1, at, false, { road: 'a' })
+  press(1000)
+  press(2000)
+  press(2100)
+  assert.equal(points(editor).length, 4)
+  assert.ok(Math.abs(points(editor)[1][0] + 30) < 0.5)
+})
+
+test('a placing tool does not care what was seen', () => {
+  const editor = climbing()
+  editor.setTool('asphalt')
+  assert.equal(editor.press([0, 0], 1, 1000, false, { item: 'o' }), 'done')
+  editor.press([20, 0], 1, 2000, false, { road: 'a', point: 1 })
+  assert.deepEqual(editor.getSnapshot().draft, [[0, 0], [20, 0]])
+  assert.equal(editor.getSnapshot().selection, undefined)
+})
+
+test('dragHeight', () => {
+  const choose = () => {
+    const editor = climbing()
+    editor.press([0, -30], 1, 0, false, { road: 'a', point: 1 })
+    return editor
+  }
+  const editor = choose()
+  editor.dragHeight(3)
+  editor.dragHeight(5.04)
+  editor.endDrag()
+  assert.deepEqual(points(editor)[1], [0, -30, 5])
+  editor.undo()
+  assert.deepEqual(points(editor)[1], [0, -30, 2])
+  assert.equal(editor.getSnapshot().canUndo, false)
+  editor.redo()
+  assert.deepEqual(points(editor)[1], [0, -30, 5])
+  editor.press([0, -30], 1, 1000, false, { road: 'a', point: 1 })
+  editor.dragHeight(-4)
+  editor.endDrag()
+  assert.deepEqual(points(editor)[1], [0, -30])
+  editor.dragHeight(140)
+  editor.endDrag()
+  assert.deepEqual(points(editor)[1], [0, -30, LIMITS.height])
+
+  const back = choose()
+  const { map } = back.getSnapshot()
+  // No change: the same map, so nothing is built again
+  back.dragHeight(2.04)
+  assert.equal(back.getSnapshot().map, map)
+  back.dragHeight(7)
+  back.dragHeight(2)
+  back.endDrag()
+  assert.equal(back.getSnapshot().canUndo, false)
+  assert.equal(back.getSnapshot().map, map)
+
+  for (const selection of [undefined, { road: 'a' }, { item: 'o' }]) {
+    const none = climbing()
+    if (selection) none.press([0, 0], 1, 0, false, selection)
+    const before = none.getSnapshot().map
+    none.dragHeight(5)
+    none.endDrag()
+    assert.equal(none.getSnapshot().map, before)
+  }
+})
+
+// -- The Hole tool in 3D: `seen` is the road at the mouse, or null --
+
+const UNDER = 'A hole must be fully on one road, with no other road above it'
+const asphalt = (id: string, width: number, points: RoadPoint[]): Road => ({ id, surface: 'asphalt', width, points })
+/** Two flat roads that cross at 0, 0: a bridge lifts 'deck', the later one, over 'lower'. */
+const crossing = [asphalt('lower', 10.6, [[-200, 0], [200, 0]]), asphalt('deck', 8, [[0, -200], [0, 200]])]
+const holesOn = (roads: Road[], random?: () => number) => {
+  const editor = createEditor({ ...emptyMap(), roads }, random)
+  const { bridges } = bridgesOf(roads)
+  editor.setTool('hole')
+  let time = 0
+  const press = (at: Point, seen?: Selection | null) => editor.press(at, 1, (time += 1000), false, seen, bridges)
+  const holes = () => editor.getSnapshot().map.holes
+  return { editor, press, holes, roadsUnderHoles: () => holes().map((hole) => roadOfHole(hole, roads, bridges)?.id) }
+}
+
+test('a seen road under another road gets no hole, and no undo step', () => {
+  const { editor, press, holes } = holesOn(crossing)
+  press([0, 0], { road: 'lower' })
+  assert.deepEqual([holes(), editor.getSnapshot().notice, editor.getSnapshot().canUndo], [[], UNDER, false])
+})
+
+test('the seen road gets the hole: the deck, and the lower road beside the deck', () => {
+  const { press, holes, roadsUnderHoles, editor } = holesOn(crossing)
+  press([0, 0], { road: 'deck' })
+  press([12, 0], { road: 'lower' })
+  assert.deepEqual(roadsUnderHoles(), ['deck', 'lower'])
+  assert.deepEqual(holes().map(({ turn }) => turn), [turnOfRoad(crossing[1].points, [0, 0]), 0])
+  assert.equal(editor.getSnapshot().notice, '')
+})
+
+test('a raised road early in the list gives its own turn to the hole on it', () => {
+  const roads = [asphalt('high', 10.6, [[-40, -40, 5], [40, 40, 5]]), asphalt('low', 10.6, [[-60, 0], [60, 0]])]
+  const { press, holes, roadsUnderHoles } = holesOn(roads)
+  press([0, 0], { road: 'high' })
+  assert.deepEqual(roadsUnderHoles(), ['high'])
+  assert.equal(holes()[0].turn, turnOfRoad(roads[0].points, [0, 0]))
+})
+
+test('no seen road gets no hole, also where a road lies above that place', () => {
+  const { editor, press, holes } = holesOn(crossing)
+  press([0, 8], null)
+  assert.deepEqual([holes(), editor.getSnapshot().notice, editor.getSnapshot().canUndo], [[], UNDER, false])
+})
+
+test('without `seen`, as on the flat map, the road on top takes the hole', () => {
+  const { editor, press, roadsUnderHoles } = holesOn(crossing)
+  press([0, 0])
+  assert.deepEqual(roadsUnderHoles(), ['deck'])
+  press([100, 50])
+  assert.equal(editor.getSnapshot().notice, 'A hole must be fully on one road')
+})
+
+test('random holes go only on the seen road', () => {
+  let seed = 1
+  const { editor, press, roadsUnderHoles } = holesOn(crossing, () => (seed = (seed * 48271) % 2147483647) / 2147483647)
+  editor.setRandom(true)
+  press([0, 8], null)
+  assert.deepEqual([roadsUnderHoles(), editor.getSnapshot().notice], [[], UNDER])
+  // Beside the deck and at its edges: some random places are on the deck
+  for (const x of [-6, -3, 0, 3, 6]) press([x, 0], { road: 'lower' })
+  assert.ok(roadsUnderHoles().length > 2)
+  assert.deepEqual(new Set(roadsUnderHoles()), new Set(['lower']))
+})
+
+test('in a junction, the seen road does not count as one above the road it joins', () => {
+  // 'side' ends on 'through' and is drawn over it. A hole this near its end is fully on 'through' only
+  const roads = [asphalt('through', 10.6, [[-100, 0], [100, 0]]), asphalt('side', 8, [[0, 0], [0, 100]])]
+  const { editor, press, holes, roadsUnderHoles } = holesOn(roads)
+  press([0, 0.2], { road: 'side' })
+  assert.deepEqual([roadsUnderHoles(), holes().map(({ turn }) => turn), editor.getSnapshot().notice], [['through'], [0], ''])
+})
+
+test('random holes stay off a road beside the clicked one', () => {
+  // 0.5 m of ground between them: the random radius reaches from 'a' to 'b'
+  const roads = [asphalt('a', 6, [[-200, 0], [200, 0]]), asphalt('b', 6, [[-200, 6.5], [200, 6.5]])]
+  const clicks = (seen?: Selection) => {
+    let seed = 1
+    const { editor, press, roadsUnderHoles } = holesOn(roads, () => (seed = (seed * 48271) % 2147483647) / 2147483647)
+    editor.setRandom(true)
+    for (let x = -100; x <= 100; x += 20) press([x, 2], seen)
+    return new Set(roadsUnderHoles())
+  }
+  assert.deepEqual(clicks({ road: 'a' }), new Set(['a']))
+  // As on the flat map
+  assert.deepEqual(clicks(), new Set(['a', 'b']))
+})
+
+test('where two roads cross at one height, the road on top still gives the turn', () => {
+  // A hole turned like 'wide' would stick out of 'dirt' here, one turned like 'dirt' does not
+  const roads: Road[] = [asphalt('wide', 10.6, [[-100, 0], [100, 0]]), { id: 'dirt', surface: 'dirt', width: 4, points: [[0, -100], [0, 100]] }]
+  const { press, holes, roadsUnderHoles } = holesOn(roads)
+  press([1.65, 0], { road: 'dirt' })
+  assert.deepEqual([roadsUnderHoles(), holes().map(({ turn }) => turn)], [['dirt'], [turnOfRoad(roads[1].points, [1.65, 0])]])
 })

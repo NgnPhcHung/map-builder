@@ -14,7 +14,7 @@ const STEP = 0.5 // metres, the shortest step of a walk along a road
 const PIECE = 8 // segments in one small box
 const GROUP = 32 // chunks in one large box, for roads of many kilometres
 const BESIDE = 0.1 // metres, a short way to one side of a place
-const UNEVEN = 0.1 // metres, two roads that meet may differ by this much in height
+export const UNEVEN = 0.1 // metres, two roads that meet may differ by this much in height
 const MOST = 100 // places with different heights: more warnings help nobody, and the work grows with their square
 
 type Warning = { id: string; message: string }
