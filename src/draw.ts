@@ -4,7 +4,7 @@ import type { Camera } from './camera.ts'
 import { lineOf, partOf } from './curve.ts'
 import type { Box, Point, RoadPoint } from './curve.ts'
 import { drawGrass } from './draw-grass.ts'
-import { drawErrors, drawItems, drawWalls } from './draw-items.ts'
+import { drawChosen, drawErrors, drawItems, drawWalls } from './draw-items.ts'
 import { WIDTHS, extendedRoad, isPaintTool, isRoadTool } from './editor.ts'
 import type { EditorState, Surface } from './editor.ts'
 import { GRIP } from './handles.ts'
@@ -177,6 +177,7 @@ export function draw(ctx: CanvasRenderingContext2D, cam: Camera, width: number, 
   drawWalls(ctx, cam, width, height, state.map.walls.filter((wall) => !marked(wall)), undefined, errors)
   drawItems(ctx, cam, width, height, state.map, state.selection?.item, sheet)
   drawWalls(ctx, cam, width, height, state.map.walls.filter(marked), state.selection?.item, errors)
+  if (state.chosen.length) drawChosen(ctx, cam, width, height, state.map.objects, state.chosen)
   if (errors.size) drawErrors(ctx, cam, width, height, state.map, errors)
 
   if (isPaintTool(state.tool) && mouse) {

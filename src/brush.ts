@@ -12,6 +12,7 @@ export type Density = 'thin' | 'normal' | 'dense'
 export type Brush = { group: Asset['group']; kinds: readonly string[]; radius: number; density: Density } // radius in metres
 
 export const BRUSH_RADIUS = { min: 1, max: 50 }
+export const ROW_GAP = { min: 1, max: 50 } // metres
 export const TREE_LEAN = 1 // metres, as in ../buildrideroam/src/layout.ts
 
 // All estimates. Trees: part of the two crowns. Rocks: metres between them. Bushes and small: times the two radii.
@@ -44,10 +45,8 @@ const PER_MOVE = 300 // shared by the circles of one long move
 const cellOf = (value: number) => Math.floor(value / CELL)
 const keyOf = (column: number, row: number) => column * 4096 + row
 
-/** One stroke. The grid of neighbours lives as long as the stroke. */
-export function createStroke(map: MapFile, { group, kinds, radius, density }: Brush, random: () => number) {
-  const roads = map.roads.map(({ width, points }) => ({ half: width / 2, line: lineOf(points) }))
-  const walls = map.walls.map(areaOf)
+/** What stands already, in a grid, so that a new place is checked against its neighbours only. */
+function createBodies() {
   const grid = new Map<number, (Body & { x: number; z: number })[]>()
   let maxR = 0, maxCrown = 0
   const add = ({ asset, x, z, scale }: MapObject) => {
@@ -61,20 +60,39 @@ export function createStroke(map: MapFile, { group, kinds, radius, density }: Br
     if (cell) cell.push({ ...body, x, z })
     else grid.set(key, [{ ...body, x, z }])
   }
-  map.objects.forEach(add)
-
-  const crowded = (body: Body, x: number, z: number) => {
-    const reach = Math.max(body.r + maxR, spacing(body, { group: body.group, r: maxR, crown: maxCrown }, density))
+  /** True when something stands nearer to this place than `apart` says for it. */
+  const crowded = (body: Body, x: number, z: number, apart: (other: Body) => number) => {
+    const reach = Math.max(body.r + maxR, apart({ group: body.group, r: maxR, crown: maxCrown }))
     for (let column = cellOf(x - reach); column <= cellOf(x + reach); column++) {
       for (let row = cellOf(z - reach); row <= cellOf(z + reach); row++) {
         for (const other of grid.get(keyOf(column, row)) ?? []) {
-          const apart = spacing(body, other, density)
-          if ((other.x - x) ** 2 + (other.z - z) ** 2 < apart * apart) return true
+          const least = apart(other)
+          if ((other.x - x) ** 2 + (other.z - z) ** 2 < least * least) return true
         }
       }
     }
     return false
   }
+  return { add, crowded }
+}
+
+/** Says whether this body is off the roads, the walls and the garage place. */
+function createGround({ roads, walls, gates }: MapFile) {
+  const lines = roads.map(({ width, points }) => ({ half: width / 2, line: lineOf(points) }))
+  const areas = walls.map(areaOf)
+  return (body: Body, at: Point) => {
+    // A tree keeps its whole crown off the road, the others their footprint
+    const reach = body.group === 'tree' ? body.crown + TREE_LEAN : body.r
+    if (roadUnder(at, reach, lines) || areas.some((area) => circleInArea(area, at, reach))) return false
+    return gates.length > 0 || !touchesGarage(at, body.r)
+  }
+}
+
+/** One stroke. The grid of neighbours lives as long as the stroke. */
+export function createStroke(map: MapFile, { group, kinds, radius, density }: Brush, random: () => number) {
+  const standing = createBodies()
+  map.objects.forEach(standing.add)
+  const free = createGround(map)
 
   // A middle sized object of the mix, to choose how many places to try
   const middle = kinds.map((kind) => bodyOf(shapesOf(kind)[0] ?? kind, 1))
@@ -86,12 +104,8 @@ export function createStroke(map: MapFile, { group, kinds, radius, density }: Br
     if (Math.abs(x) > LIMITS.coordinate || Math.abs(z) > LIMITS.coordinate) return
     const next = newObject(kinds[Math.floor(random() * kinds.length)], [x, z], random)
     const body = bodyOf(next.asset, next.scale)
-    if (!body || crowded(body, x, z)) return
-    // A tree keeps its whole crown off the road, the others their footprint
-    const reach = body.group === 'tree' ? body.crown + TREE_LEAN : body.r
-    if (roadUnder([x, z], reach, roads) || walls.some((area) => circleInArea(area, [x, z], reach))) return
-    if (map.gates.length === 0 && touchesGarage([x, z], body.r)) return
-    add(next)
+    if (!body || standing.crowded(body, x, z, (other) => spacing(body, other, density)) || !free(body, [x, z])) return
+    standing.add(next)
     return next
   }
 
@@ -108,6 +122,37 @@ export function createStroke(map: MapFile, { group, kinds, radius, density }: Br
         const next = tryAt(cx + away * Math.cos(angle), cz + away * Math.sin(angle))
         if (next) added.push(next)
       }
+    }
+    return added
+  }
+}
+
+/** A row along a line: an object at each `gap` metres from its start. Object number n keeps its look while the line is moved, and a place where it may not stand stays empty. */
+export function createRow(map: MapFile, kinds: readonly string[], gap: number, random: () => number) {
+  const standing = createBodies()
+  map.objects.forEach(standing.add)
+  const free = createGround(map)
+  const looks: MapObject[] = []
+
+  /** The whole row for this line, no more than `room`. */
+  return (from: Point, to: Point, room: number): MapObject[] => {
+    const length = Math.hypot(to[0] - from[0], to[1] - from[1])
+    const [alongX, alongZ] = length ? [(to[0] - from[0]) / length, (to[1] - from[1]) / length] : [0, 0]
+    const row = createBodies()
+    const added: MapObject[] = []
+    // A line of exactly 30 m has its object at 30 m, also when the length is a hair short
+    for (let n = 0; n * gap <= length + 1e-6 && added.length < room; n++) {
+      const x = from[0] + alongX * n * gap, z = from[1] + alongZ * n * gap
+      if (Math.abs(x) > LIMITS.coordinate || Math.abs(z) > LIMITS.coordinate) break
+      looks[n] ??= newObject(kinds[Math.floor(random() * kinds.length)], [x, z], random)
+      const next = { ...looks[n], x, z }
+      const body = bodyOf(next.asset, next.scale)
+      if (!body) continue
+      // Not in another trunk: no more space than that, as the distance is the one of the field
+      const touch = (other: Body) => body.r + other.r
+      if (standing.crowded(body, x, z, touch) || row.crowded(body, x, z, touch) || !free(body, [x, z])) continue
+      row.add(next)
+      added.push(next)
     }
     return added
   }

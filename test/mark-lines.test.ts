@@ -197,3 +197,12 @@ test('while a road gets longer, the lines are the whole road with its new curve'
     near(last[1], 6, 0.1)
   }
 })
+
+test('each chosen object has a ring, and no other thing', () => {
+  const map = mapOf({ objects: [rock('a', 0, 0), rock('b', 10, 0), rock('c', 20, 5, 3)] })
+  const lines = selectedLines(map, undefined, [], ['a', 'c'])
+  assert.equal(lines.length, 2)
+  near(lines[0][0][2], 0)
+  near(lines[1][0][2], 5)
+  assert.deepEqual(selectedLines(map, undefined, [], []), [])
+})

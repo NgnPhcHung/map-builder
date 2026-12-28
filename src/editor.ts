@@ -3,7 +3,7 @@ import { ASSETS, HOLES, WALL_KINDS } from './assets.ts'
 import type { Asset } from './assets.ts'
 import { UNEVEN } from './bridges.ts'
 import type { Bridge } from './bridges.ts'
-import { BRUSH_RADIUS, createStroke } from './brush.ts'
+import { BRUSH_RADIUS, ROW_GAP, createRow, createStroke } from './brush.ts'
 import type { Brush, Density } from './brush.ts'
 import { alongOf, distanceToRoad, distanceToSegment, lineOf, stepsOf } from './curve.ts'
 import type { Point, RoadPoint } from './curve.ts'
@@ -19,7 +19,7 @@ import { heightBeside, lengthOf, nearestOn, pointAt, roadOfHole } from './road-s
 import { areaOf, nextStraight, otherSide, placesOf, withKind } from './walls.ts'
 
 export type Surface = Road['surface']
-export type Tool = 'select' | Surface | 'object' | 'brush' | 'grass' | 'hole' | 'gate' | 'wall' | 'scale' | 'picture' // the last two are for the screenshot
+export type Tool = 'select' | Surface | 'object' | 'brush' | 'row' | 'grass' | 'hole' | 'gate' | 'wall' | 'scale' | 'picture' // the last two are for the screenshot
 export type Selection = { road: string; point?: number; item?: undefined } | { item: string; road?: undefined; point?: undefined } // item: an object, hole, gate or wall
 export type ItemPatch = { turn?: number; scale?: number; asset?: string; seed?: number; width?: number }
 export type EditorState = {
@@ -35,6 +35,8 @@ export type EditorState = {
   readonly painting: Brush // what the next stroke uses: the brush, or the rolled one
   readonly grassBrush: GrassBrush // the Grass tool: what is set
   readonly grassPainting: GrassBrush // what its next stroke uses: the set one, or the rolled one
+  readonly rowGap: number // metres between the things of a row
+  readonly chosen: readonly string[] // ids of objects; never together with `selection`
   readonly draft: readonly RoadPoint[] // the road being drawn, not in the map yet
   readonly extending?: { road: string; end: 'start' | 'end' } // the draft goes on from that end; its first point is that end
   readonly notice: string // why the last action was refused
@@ -49,6 +51,8 @@ const DOUBLE_MS = 400
 const COPY_GAP = 0.5 // metres between a thing and its copy
 const HOLE_COPY_REACH = 20 // metres along its road
 const NO_COPY = 'No room for a copy'
+const ROW_DEFAULT = 5 // metres between the things of a row
+const NONE: readonly string[] = [] // nothing is chosen
 
 const clamp = (value: number) => Math.min(LIMITS.coordinate, Math.max(-LIMITS.coordinate, value))
 export const isRoadTool = (tool: Tool): tool is Surface => SURFACES.some((surface) => surface === tool)
@@ -58,6 +62,26 @@ export const isCardTool = (tool: Tool) => tool !== 'select' && tool !== 'scale' 
 export const inside = ([x, z]: Point): Point => [clamp(x), clamp(z)]
 /** A saved map with a thing outside this cannot be opened again. */
 const within = ({ x, z }: { x: number; z: number }) => Math.max(Math.abs(x), Math.abs(z)) <= LIMITS.coordinate
+
+/** How far an object reaches from its foot, with the crown of a tree. */
+const halfOf = ({ asset, scale }: MapObject) => {
+  const known = ASSETS.get(asset)
+  return (known?.crown ?? known?.radius ?? 0) * scale
+}
+
+/** The map with these objects moved by the way from `[x, z]` to `to`. The group stops as one at the limit of the map. */
+function createMove(map: MapFile, ids: readonly string[], [x, z]: Point) {
+  const held = new Set(ids)
+  const group = map.objects.filter(({ id }) => held.has(id))
+  const limited = (way: number, places: number[]) => Math.min(Math.max(way, -LIMITS.coordinate - Math.min(...places)), LIMITS.coordinate - Math.max(...places))
+  const xs = group.map((item) => item.x), zs = group.map((item) => item.z)
+  return ([toX, toZ]: Point): MapFile => {
+    const dx = limited(toX - x, xs), dz = limited(toZ - z, zs)
+    // The same map for no move: the drag is then no step
+    if (!dx && !dz) return map
+    return { ...map, objects: map.objects.map((item) => (held.has(item.id) ? { ...item, x: clamp(item.x + dx), z: clamp(item.z + dz) } : item)) }
+  }
+}
 
 const same = (a: RoadPoint, b: RoadPoint) => a[0] === b[0] && a[1] === b[1]
 const distance = (a: RoadPoint, b: RoadPoint) => Math.hypot(a[0] - b[0], a[1] - b[1])
@@ -158,8 +182,11 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   const kindsOf = (group: Asset['group']) => GROUPS.find((item) => item.group === group)?.kinds ?? []
   const off = new Set<string>() // kinds taken out of the brush mix
   let brush: Brush = { group: 'tree', kinds: kindsOf('tree'), radius: 8, density: 'normal' }
-  // Grass has its own step. Without both it is the object eraser.
-  let stroke: { before: MapFile; at: Point; radius: number; paint?: ReturnType<typeof createStroke>; grass?: ReturnType<typeof createGrassStroke> } | undefined
+  // Grass has its own step, a row its own objects. Without all it is the object eraser.
+  let stroke: { before: MapFile; at: Point; radius: number; paint?: ReturnType<typeof createStroke>; grass?: ReturnType<typeof createGrassStroke>; row?: (to: Point, room: number) => MapObject[] } | undefined
+  let rowGap = ROW_DEFAULT
+  let chosen = NONE
+  let grabbed: Point | undefined // the place of the press on one of the chosen objects
   let randomOn = false
   let scatterGroup: Asset['group'] = 'tree'
   let rolled = brush // used only with Random on
@@ -177,11 +204,12 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   let notice = ''
   let past: MapFile[] = []
   let future: MapFile[] = []
-  let drag: { before: MapFile; selection: Selection } | undefined
+  // A group has no selection: it keeps the way to move all its objects
+  let drag: { before: MapFile; selection: Selection; move?: undefined } | { before: MapFile; selection?: undefined; move: (to: Point) => MapFile } | undefined
   let last: { at: Point; time: number; plus?: boolean } | undefined
 
   const listeners = new Set<() => void>()
-  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), draft, extending, notice, canUndo: past.length > 0 || draft.length > (extending ? 1 : 0), canRedo: future.length > 0 && !draft.length })
+  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), rowGap, chosen, draft, extending, notice, canUndo: past.length > 0 || draft.length > (extending ? 1 : 0), canRedo: future.length > 0 && !draft.length })
   let state = snapshot()
   const emit = () => {
     state = snapshot()
@@ -211,7 +239,13 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     if (!stroke) return
     const at = inside(where), from = stroke.at
     stroke.at = at
-    if (stroke.grass) {
+    if (stroke.row) {
+      // The whole row anew, from the press to here
+      const room = LIMITS.objects - stroke.before.objects.length
+      const added = stroke.row(at, room)
+      notice = added.length >= room ? `No more than ${LIMITS.objects} objects` : ''
+      map = added.length ? { ...stroke.before, objects: stroke.before.objects.concat(added) } : stroke.before
+    } else if (stroke.grass) {
       const { grass, full } = stroke.grass(from, at)
       const text = full ? `No more than ${LIMITS.grass} grass squares` : ''
       if (!grass && text === notice) return
@@ -245,10 +279,11 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
 
   const endDrag = () => {
     endStroke()
+    grabbed = undefined
     if (!drag) return
     const { before, selection } = drag
     drag = undefined
-    if (spot(before, selection) === spot(map, selection)) map = before
+    if (selection && spot(before, selection) === spot(map, selection)) map = before
     else if (map !== before) remember(before)
     emit()
   }
@@ -298,9 +333,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   const withCopy = (found: Exclude<Found, { kind: 'gate' }>, id: string, bridges: readonly Bridge[]): Partial<MapFile> | string => {
     if (found.kind === 'object') {
       if (map.objects.length >= LIMITS.objects) return `No more than ${LIMITS.objects} objects`
-      const { asset, scale } = found.value
-      const known = ASSETS.get(asset)
-      const offset = 2 * (known?.crown ?? known?.radius ?? 0) * scale + COPY_GAP
+      const offset = 2 * halfOf(found.value) + COPY_GAP
       const beside = [offset, -offset].map((way) => ({ ...found.value, id, x: found.value.x + way })).find(within)
       return beside ? { objects: [...map.objects, beside] } : NO_COPY
     }
@@ -455,6 +488,24 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     emit()
   }
 
+  /** A copy of all chosen objects beside the whole group, or why there is none: never a part of it. */
+  const groupBeside = (): MapObject[] | string => {
+    const held = new Set(chosen)
+    const group = map.objects.filter(({ id }) => held.has(id))
+    if (map.objects.length + group.length > LIMITS.objects) return `No more than ${LIMITS.objects} objects`
+    const width = Math.max(...group.map((item) => item.x + halfOf(item))) - Math.min(...group.map((item) => item.x - halfOf(item)))
+    const way = [width + COPY_GAP, -width - COPY_GAP].find((way) => group.every(({ x, z }) => within({ x: x + way, z })))
+    return way === undefined ? NO_COPY : group.map((item) => ({ ...item, id: crypto.randomUUID(), x: item.x + way }))
+  }
+
+  /** The objects with these ids. One of them is the normal selection. */
+  const take = (ids: readonly string[]) => {
+    const wanted = new Set(ids)
+    const found = map.objects.filter(({ id }) => wanted.has(id)).map(({ id }) => id)
+    chosen = found.length > 1 ? found : NONE
+    selection = found.length === 1 ? { item: found[0] } : undefined
+  }
+
   /** Drags the selected object, hole, gate or wall. */
   const dragItem = (id: string, [x, z]: Point, tolerance: number) => {
     const found = findItem(map, id)
@@ -539,7 +590,9 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     const before = selectedRoad()
     map = next
     const after = selectedRoad()
-    if (selection?.item !== undefined) {
+    // Only the objects that are still there
+    if (chosen.length) take(chosen)
+    else if (selection?.item !== undefined) {
       if (!findItem(map, selection.item)) selection = undefined
     } else if (!after) selection = undefined
     else if (after.points !== before?.points) selection = { road: after.id }
@@ -560,7 +613,26 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       if (next === 'object' && tool !== 'object') rollNext()
       tool = next
       rerollGrass()
-      if (next !== 'select') selection = undefined
+      if (next !== 'select') {
+        selection = undefined
+        chosen = NONE
+      }
+      last = undefined
+      notice = ''
+      emit()
+    },
+    setRowGap: (metres: number) => {
+      endDrag()
+      notice = metres >= ROW_GAP.min && metres <= ROW_GAP.max ? '' : `The distance must be from ${ROW_GAP.min} to ${ROW_GAP.max} m`
+      if (!notice) rowGap = metres
+      emit()
+    },
+    /** Takes these objects together. Ids of other things are not taken. */
+    choose: (ids: readonly string[]) => {
+      endDrag()
+      finish()
+      tool = 'select'
+      take(ids)
       last = undefined
       notice = ''
       emit()
@@ -622,6 +694,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       remember(map)
       map = next
       selection = undefined
+      chosen = NONE
       last = undefined
       notice = ''
       emit()
@@ -638,6 +711,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       finish()
       tool = 'select'
       selection = next
+      chosen = NONE
       last = undefined
       notice = ''
       emit()
@@ -668,6 +742,14 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       endDrag()
       if (tool === 'scale' || tool === 'picture') return 'done'
       const at = inside(where)
+      if (tool === 'row') {
+        notice = ''
+        const lay = createRow(map, painting().kinds, rowGap, random)
+        stroke = { before: map, at, radius: 0, row: (to, room) => lay(at, to, room) }
+        paintTo(at)
+        emit()
+        return 'stroke'
+      }
       if (tool === 'brush') {
         notice = ''
         stroke = { before: map, at, radius: painting().radius, paint: erase ? undefined : createStroke(map, painting(), random) }
@@ -704,6 +786,14 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
         insertPoint(hit.road, where)
         return 'done'
       }
+      // A press on one of the chosen objects takes all of them with it
+      if (hit?.item !== undefined && chosen.includes(hit.item)) {
+        grabbed = where
+        notice = ''
+        emit()
+        return 'item'
+      }
+      chosen = NONE
       selection = hit
       notice = ''
       emit()
@@ -718,10 +808,19 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       if (typeof found !== 'string') return found
     },
 
-    /** Moves the selected point, object, hole, gate or wall; all moves until endDrag are one undo step. `tolerance` is for the gate snap. */
+    /** Moves the selected point, object, hole, gate or wall; all moves until endDrag are one undo step. `tolerance` is for the gate snap. Chosen objects all move by the way from the press to `place`. */
     dragTo: (place: Point, tolerance = 0) => {
+      if (chosen.length) {
+        // Only after a press on one of them, so that nothing goes on after an undo
+        if (!grabbed) return
+        drag ??= { before: map, move: createMove(map, chosen, grabbed) }
+        if (!drag.move) return
+        map = drag.move(place)
+        return emit()
+      }
       if (selection?.item === undefined && selection?.point === undefined) return
       drag ??= { before: map, selection }
+      if (!drag.selection) return
       if (drag.selection.item !== undefined) return dragItem(drag.selection.item, inside(place), tolerance)
       const { road: id, point } = drag.selection
       if (id === undefined || point === undefined) return
@@ -738,6 +837,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     dragHeight: (height: number) => {
       if (selection?.point === undefined || !Number.isFinite(height)) return
       drag ??= { before: map, selection }
+      if (!drag.selection) return
       const { road: id, point } = drag.selection
       if (id === undefined || point === undefined) return
       const road = map.roads.find((item) => item.id === id)
@@ -766,7 +866,10 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       else if (isCardTool(tool)) {
         tool = 'select'
         last = undefined
-      } else selection = undefined
+      } else {
+        selection = undefined
+        chosen = NONE
+      }
       notice = ''
       emit()
     },
@@ -774,6 +877,12 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     remove: () => {
       endDrag()
       if (draft.length) return removeDraftPoint()
+      if (chosen.length) {
+        const gone = new Set(chosen)
+        change({ objects: map.objects.filter(({ id }) => !gone.has(id)) })
+        chosen = NONE
+        return emit()
+      }
       if (selection?.item !== undefined) {
         const id = selection.item
         const keep = (item: { id: string }) => item.id !== id
@@ -852,9 +961,19 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       emit()
     },
 
-    /** A second one of the selected object, hole or wall, beside it; the new one is selected. `bridges` as for `press`. */
+    /** A second one of the selected object, hole or wall, beside it; the new one is selected. So for chosen objects, all together. `bridges` as for `press`. */
     copy: (bridges: readonly Bridge[] = []) => {
       endDrag()
+      if (chosen.length) {
+        const copies = groupBeside()
+        if (typeof copies === 'string') notice = copies
+        else {
+          change({ objects: map.objects.concat(copies) })
+          chosen = copies.map(({ id }) => id)
+          notice = ''
+        }
+        return emit()
+      }
       const found = selection?.item === undefined ? undefined : findItem(map, selection.item)
       if (!found || found.kind === 'gate') return
       const id = crypto.randomUUID()

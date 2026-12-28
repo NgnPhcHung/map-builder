@@ -5,7 +5,7 @@ export type Tab = 'select' | 'roads' | 'nature' | 'walls' | 'grass' | 'holes' | 
 
 export const TABS: [Tab, string][] = [['select', 'Select'], ['roads', 'Roads'], ['nature', 'Nature'], ['walls', 'Walls'], ['grass', 'Grass'], ['holes', 'Holes and gates'], ['screenshot', 'Screenshot']]
 
-const TAB_OF: Record<Tool, Tab> = { select: 'select', asphalt: 'roads', dirt: 'roads', sand: 'roads', wet: 'roads', object: 'nature', brush: 'nature', wall: 'walls', grass: 'grass', hole: 'holes', gate: 'holes', scale: 'screenshot', picture: 'screenshot' }
+const TAB_OF: Record<Tool, Tab> = { select: 'select', asphalt: 'roads', dirt: 'roads', sand: 'roads', wet: 'roads', object: 'nature', brush: 'nature', row: 'nature', wall: 'walls', grass: 'grass', hole: 'holes', gate: 'holes', scale: 'screenshot', picture: 'screenshot' }
 export const tabOf = (tool: Tool) => TAB_OF[tool]
 
 /** The screenshot has no tool of its own: its fields are used with Select. */

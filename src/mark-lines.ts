@@ -17,14 +17,18 @@ export type Line3 = [number, number, number][]
 const LIFT = 0.05 // metres above its place, so that the line is not inside the surface
 const PARTS = 32 // of a circle
 const SMALLEST = 0.5 // metres, the radius of the mark of a thing
+// The places of a circle of radius 1, found once
+const UNIT = Array.from({ length: PARTS + 1 }, (_, i): [number, number] => {
+  const angle = ((i % PARTS) / PARTS) * 2 * Math.PI
+  return [Math.cos(angle), Math.sin(angle)]
+})
 
 const onGround = (points: readonly Point[]): Line3 => points.map(([x, z]) => [x, LIFT, z])
 
 /** A closed circle. `heightAt` is the height of the surface under each of its places. */
 const circle = ([x, z]: Point, radius: number, heightAt: (x: number, z: number) => number = () => 0): Line3 =>
-  Array.from({ length: PARTS + 1 }, (_, i) => {
-    const angle = ((i % PARTS) / PARTS) * 2 * Math.PI
-    const px = x + radius * Math.cos(angle), pz = z + radius * Math.sin(angle)
+  UNIT.map(([cos, sin]) => {
+    const px = x + radius * cos, pz = z + radius * sin
     return [px, heightAt(px, pz) + LIFT, pz]
   })
 
@@ -54,7 +58,12 @@ function itemLines({ kind, value }: Found, map: MapFile, bridges: readonly Bridg
   return [kind === 'gate' ? gateLine(value) : circle([value.x, value.z], ringOf(value))]
 }
 
-export function selectedLines(map: MapFile, selection: Selection | undefined, bridges: readonly Bridge[]): Line3[] {
+/** The lines of the selection, or a ring around each chosen object. */
+export function selectedLines(map: MapFile, selection: Selection | undefined, bridges: readonly Bridge[], chosen: readonly string[] = []): Line3[] {
+  if (chosen.length) {
+    const ids = new Set(chosen)
+    return map.objects.filter(({ id }) => ids.has(id)).map((object) => circle([object.x, object.z], ringOf(object)))
+  }
   if (selection?.road !== undefined) {
     const road = map.roads.find(({ id }) => id === selection.road)
     return road ? edgesOf(road, bridges, LIFT) : []

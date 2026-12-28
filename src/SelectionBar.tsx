@@ -1,4 +1,4 @@
-// The bar of the selected thing, between the map and the tray: Undo, Redo, what can be done with the thing and its fields.
+// The bar of the selected thing, between the map and the tray: Undo, Redo, what can be done with it (or with the chosen objects) and its fields.
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { ASSETS, HOLES, WALL_KINDS } from './assets.ts'
 import type { Editor } from './editor.ts'
@@ -118,7 +118,7 @@ function ItemFields({ editor, found, pair }: { editor: Editor; found: Found; pai
 }
 
 export function SelectionBar({ editor, copy }: { editor: Editor; copy: () => void }) {
-  const { map, selection, tool, canUndo, canRedo } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
+  const { map, selection, chosen, tool, canUndo, canRedo } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
   const road = map.roads.find((item) => item.id === selection?.road)
   const found = selection?.item === undefined ? undefined : findItem(map, selection.item)
   const bar = useRef<HTMLElement>(null)
@@ -134,9 +134,9 @@ export function SelectionBar({ editor, copy }: { editor: Editor; copy: () => voi
         <button type='button' disabled={!canUndo} aria-keyshortcuts='Control+Z Meta+Z' onClick={() => editor.undo()}>Undo</button>
         <button type='button' disabled={!canRedo} aria-keyshortcuts='Control+Shift+Z Meta+Shift+Z Control+Y' onClick={() => editor.redo()}>Redo</button>
       </div>
-      {(road || found) && (
+      {(road || found || chosen.length > 0) && (
         <div role='group' aria-label='Actions'>
-          {found && found.kind !== 'gate' && <button type='button' onClick={copy}>Copy</button>}
+          {(chosen.length > 0 || (found && found.kind !== 'gate')) && <button type='button' onClick={copy}>Copy</button>}
           {road && road.points.length >= 2 && (
             <>
               <button type='button' onClick={() => editor.extend('start')}>Extend start</button>
@@ -148,6 +148,7 @@ export function SelectionBar({ editor, copy }: { editor: Editor; copy: () => voi
           {tool === 'select' && <button type='button' aria-keyshortcuts='Escape' onClick={() => editor.escape()}>Done</button>}
         </div>
       )}
+      {chosen.length > 0 && <p>{chosen.length} objects</p>}
       {(road || found) && <p>{road ? 'Drag a point to move it. Double click the road to add a point. Delete removes the point or road.' : 'Drag to move. Delete removes it.'}</p>}
       {road && <RoadFields editor={editor} road={road} roads={map.roads} point={selection?.point} />}
       {found && <ItemFields editor={editor} found={found} pair={map.gates.length === 2} />}

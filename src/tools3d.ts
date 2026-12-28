@@ -10,16 +10,18 @@ import { turnTo } from './handles.ts'
 import { heightOf } from './heights.ts'
 import { findItem } from './items.ts'
 import type { Found } from './items.ts'
+import type { MapObject } from './map-file.ts'
 import type { Marks } from './marks.ts'
 import { heightOn, onLevel } from './pick.ts'
 import type { Seen } from './pick.ts'
 import { roadOfHole } from './road-shape.ts'
-import { HIT, SLOP } from './view.ts'
-import type { ViewControls } from './view.ts'
+import { HIT, SLOP, idsInBox, showBox } from './view.ts'
+import type { Pixel, ViewControls } from './view.ts'
 
 const BESIDE = [[-5, 0], [5, 0], [0, -5], [0, 5]] // pixels: where Select looks too, for thin things
 
-type Press = { id: number; turn?: boolean; move?: (x: number, y: number, shift: boolean) => void } // move: of the thing or the stroke that is held. turn: it is held by its handle
+// move: of the thing, the stroke or the box that is held. turn: it is held by its handle. end: of a box, `to` is where the button went up, if it did
+type Press = { id: number; turn?: boolean; move?: (x: number, y: number, shift: boolean) => void; end?: (to: Pixel | undefined) => void }
 type Parts = {
   canvas: HTMLCanvasElement
   camera: PerspectiveCamera
@@ -29,10 +31,11 @@ type Parts = {
   seen: (ray: Raycaster) => Seen | undefined // first brings the scene to the newest map
   bridges: () => readonly Bridge[] // the ones of the scene
   moved: (mouse: Point | undefined) => void // the place of the mouse on the ground
+  box: HTMLElement // shows the box of Shift + drag
 }
 
 /** `atMouse`: what a click where the mouse stands would add, for the picture that hangs there. `isTurning`: the handle of the turn is held. */
-export function createTools({ canvas, camera, orbit, editor, marks, seen, bridges, moved }: Parts): Pick<ViewControls, 'isPressed' | 'space'> & { atMouse: () => Found | undefined; isTurning: () => boolean; release: () => void; dispose: () => void } {
+export function createTools({ canvas, camera, orbit, editor, marks, seen, bridges, moved, box }: Parts): Pick<ViewControls, 'isPressed' | 'space' | 'dropBox'> & { atMouse: () => Found | undefined; isTurning: () => boolean; release: () => void; dispose: () => void } {
   const raycaster = new Raycaster()
   let press: Press | undefined
   let pointer: [number, number] | undefined // where the mouse is, in pixels of the canvas
@@ -56,10 +59,12 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     return extending ? heightOf(draft[0]) : 0
   }
   const ground = (x: number, y: number) => onLevel(rayAt(x, y).ray, level())
-  const screenOf = ([x, z]: Point, y: number) => {
+  const screenOf = ([x, z]: Point, y: number): [number, number] => {
     const on = new Vector3(x, y, z).project(camera)
     return [((on.x + 1) / 2) * canvas.clientWidth, ((1 - on.y) / 2) * canvas.clientHeight]
   }
+  /** Where the foot of an object is on the picture. None behind the camera. */
+  const footOf = ({ x, z }: MapObject) => (new Vector3(x, 0, z).applyMatrix4(camera.matrixWorldInverse).z < 0 ? screenOf([x, z], 0) : undefined)
   /** HIT pixels in metres at the distance of this place. */
   const reach = ([x, z]: Point, y = 0) => (HIT * 2 * camera.position.distanceTo(new Vector3(x, y, z)) * Math.tan(MathUtils.degToRad(camera.fov) / 2)) / canvas.clientHeight
   const tell = () => moved(pointer && orbit.enabled ? ground(...pointer) : undefined)
@@ -118,7 +123,27 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
 
   // -- The press. Nothing as its answer: the camera gets it --
 
-  const select = (x: number, y: number, { pointerId: id, timeStamp, altKey }: PointerEvent): Press | undefined => {
+  /** Shift + drag in Select: a box on the picture. Without a drag it is the click that it would be without Shift. */
+  const frame = (x: number, y: number, event: PointerEvent): Press => {
+    let pulled = false
+    return {
+      id: event.pointerId,
+      move: afterSlop(x, y, (toX, toY) => {
+        pulled = true
+        showBox(box, [x, y], [toX, toY])
+      }),
+      end: (to) => {
+        showBox(box)
+        if (!to) return
+        if (!pulled) return void click(x, y, event)
+        camera.updateMatrixWorld()
+        editor.choose(idsInBox(editor.getSnapshot().map.objects, footOf, [x, y], to))
+      },
+    }
+  }
+
+  const select = (x: number, y: number, event: PointerEvent): Press | undefined => {
+    const { pointerId: id, timeStamp } = event
     const { map, selection } = editor.getSnapshot()
     const mark = marks.at(x, y, camera, canvas.clientWidth, canvas.clientHeight)
     const road = map.roads.find((item) => item.id === selection?.road)
@@ -134,11 +159,21 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
       const { x: atX, z: atZ } = handle.found.value
       return { id, turn: true, move: spin(x, y, [atX, atZ], handle.level) }
     }
-    const index = mark === 'arrow' ? selection?.point : mark?.point
+    const lifted = mark === 'arrow' && selection?.point !== undefined ? road?.points[selection.point] : undefined
+    if (lifted) return { id, move: lift(x, y, [lifted[0], lifted[1]], heightOf(lifted)) }
+    // With Shift a box, also from a thing or a road point: only a handle and the arrow come first
+    return event.shiftKey ? frame(x, y, event) : click(x, y, event)
+  }
+
+  /** The press of Select on a road point, or on what is seen. */
+  const click = (x: number, y: number, { pointerId: id, timeStamp, altKey }: PointerEvent): Press | undefined => {
+    const { map, selection } = editor.getSnapshot()
+    const mark = marks.at(x, y, camera, canvas.clientWidth, canvas.clientHeight)
+    const road = map.roads.find((item) => item.id === selection?.road)
+    const index = typeof mark === 'object' && 'point' in mark ? mark.point : undefined
     const point = index === undefined ? undefined : road?.points[index]
     if (road && point) {
       const at: Point = [point[0], point[1]], height = heightOf(point)
-      if (mark === 'arrow') return { id, move: lift(x, y, at, height) }
       editor.press(at, reach(at, height), timeStamp, altKey, { road: road.id, point: index })
       return { id, move: follow(x, y, at, height, at) }
     }
@@ -148,9 +183,12 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     const result = editor.press(where, reach(where, hit?.y), timeStamp, altKey, hit?.selection ?? null)
     if (result === 'empty') return
     const now = editor.getSnapshot()
-    const found = result === 'item' && now.selection?.item !== undefined ? findItem(now.map, now.selection.item) : undefined
+    const item = now.chosen.length ? hit?.selection.item : now.selection?.item
+    const found = result === 'item' && item !== undefined ? findItem(now.map, item) : undefined
     if (!found || !hit) return { id }
     const from: Point = [found.value.x, found.value.z]
+    // Chosen objects go from the place of the press; the foot of the one that was taken stays at the mouse
+    if (now.chosen.length) return { id, move: follow(x, y, where, 0, from) }
     const level = found.kind === 'hole' ? hit.y : found.kind === 'gate' ? found.value.height : 0
     // A wall can be long, with its start far away or behind the camera: the ground under the place that was taken leads it
     return { id, move: follow(x, y, from, level, found.kind === 'wall' ? hit.at : from) }
@@ -224,14 +262,16 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     pointer = hover = undefined
     tell()
   }
-  /** Ends what is held, as one undo step. */
-  const release = () => {
+  /** Ends what is held, as one undo step. Without `to` a box chooses nothing. */
+  const release = (to?: Pixel) => {
     if (!press) return
+    const { end } = press
     press = undefined
+    end?.(to)
     editor.endDrag()
   }
   const onEnd = (event: PointerEvent) => {
-    if (press?.id === event.pointerId) release()
+    if (press?.id === event.pointerId) release(event.type === 'pointerup' ? local(event) : undefined)
     watch(event)
     tell()
   }
@@ -254,7 +294,10 @@ export function createTools({ canvas, camera, orbit, editor, marks, seen, bridge
     },
     atMouse,
     isTurning: () => press?.turn === true,
-    release,
+    release: () => release(),
+    dropBox: () => {
+      if (press?.end) release()
+    },
     dispose: () => {
       listeners.abort()
       orbit.removeEventListener('change', tell)

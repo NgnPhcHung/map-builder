@@ -51,7 +51,7 @@ const read = async (file: ModelFile): Promise<ArrayBuffer> => {
 function freeView(camera: PerspectiveCamera, canvas: HTMLCanvasElement, { at: [x, z], metres }: Middle): OrbitControls {
   const orbit = new OrbitControls(camera, canvas)
   orbit.screenSpacePanning = false
-  // With Ctrl or Cmd the left button turns too, with Shift only where no tool takes the press
+  // With Ctrl or Cmd the left button turns too, with Shift only where no tool takes the press. Select takes every Shift press: it draws the box
   orbit.mouseButtons = { LEFT: MOUSE.PAN, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.ROTATE }
   orbit.maxPolarAngle = 1.54
   orbit.minDistance = 3
@@ -146,6 +146,7 @@ type Props = {
 export function View3d({ editor, checker, start, controls, ride, showPlace, fail }: Props) {
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
   const rideRef = useRef<HTMLButtonElement>(null)
   const sliderRef = useRef<HTMLInputElement>(null)
   const metresRef = useRef<HTMLSpanElement>(null)
@@ -162,8 +163,8 @@ export function View3d({ editor, checker, start, controls, ride, showPlace, fail
 
   // The scene and the camera live here, not in React state: a ride renders nothing again.
   useEffect(() => {
-    const root = rootRef.current, canvas = canvasRef.current, slider = sliderRef.current, text = metresRef.current
-    if (!root || !canvas || !slider || !text) return
+    const root = rootRef.current, canvas = canvasRef.current, box = boxRef.current, slider = sliderRef.current, text = metresRef.current
+    if (!root || !canvas || !box || !slider || !text) return
     let renderer: WebGLRenderer
     try {
       renderer = new WebGLRenderer({ canvas, antialias: true })
@@ -276,6 +277,7 @@ export function View3d({ editor, checker, start, controls, ride, showPlace, fail
       show: (next) => show(next),
       isPressed: () => tools?.isPressed() ?? false,
       space: (down) => tools?.space(down),
+      dropBox: () => tools?.dropBox(),
     }
     bar.current = (act) => {
       if (!orbit) return
@@ -351,6 +353,7 @@ export function View3d({ editor, checker, start, controls, ride, showPlace, fail
       mapScene.scene.add(marks.root)
       tools = createTools({
         canvas,
+        box,
         camera,
         orbit,
         editor,
@@ -398,6 +401,7 @@ export function View3d({ editor, checker, start, controls, ride, showPlace, fail
   return (
     <div ref={rootRef} className='view3d'>
       <canvas ref={canvasRef} aria-label='The map in 3D' />
+      <div ref={boxRef} className='box' hidden />
       {!ready && <p role='status' className='loading'>Loading 3D…</p>}
       <div className='bar' role='group' aria-label='Ride on the road' onMouseDown={keepFocus}>
         <button ref={rideRef} type='button' disabled={!ready || !rideable} onClick={() => bar.current?.((rider) => rider.ride())}>Ride</button>

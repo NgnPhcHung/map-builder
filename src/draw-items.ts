@@ -18,6 +18,9 @@ const SPRITE = 64 // pixels, radius of the crown picture
 const CROWN = 'rgba(46, 125, 50, 0.16)'
 export const GATE_COLOUR = '#7b1fa2'
 const ERROR_LINES: [colour: string, width: number][] = [['#fff', 4], ['#d50000', 2]]
+// White under the blue: blue alone is hard to see on a dark picture
+const BLUE_RING: [colour: string, width: number][] = [['#fff', 6], ['#1565c0', 3]]
+const RINGS = 200 // in one path
 const CELLS = new Map(Object.keys(TOP.metres).map((name, i) => [name, cellAt(i, TOP.cell, TOP.columns)]))
 
 let crownSprite: HTMLCanvasElement | undefined
@@ -104,6 +107,31 @@ export function drawWalls(ctx: CanvasRenderingContext2D, { zoom, panX, panY }: C
       ctx.font = 'bold 18px system-ui, sans-serif'
       ctx.fillText('!', x, y - thick - 12)
     }
+  }
+}
+
+/** The radius in pixels of the blue ring of a selected object. */
+const ringAt = ({ asset, scale }: MapObject, zoom: number) => Math.max((ASSETS.get(asset)?.radius ?? 0) * scale * zoom, MIN_RADIUS) + 3
+
+/** A blue ring around each chosen object: many in one path, as a path for each is slow. */
+export function drawChosen(ctx: CanvasRenderingContext2D, { zoom, panX, panY }: Camera, width: number, height: number, objects: readonly MapObject[], chosen: readonly string[]) {
+  const ids = new Set(chosen)
+  const paths: Path2D[] = []
+  let count = 0
+  for (const item of objects) {
+    if (!ids.has(item.id)) continue
+    const r = ringAt(item, zoom), x = panX + item.x * zoom, y = panY + item.z * zoom
+    if (x < -r || x > width + r || y < -r || y > height + r) continue
+    if (count++ % RINGS === 0) paths.push(new Path2D())
+    const path = paths[paths.length - 1]
+    path.moveTo(x + r, y)
+    path.arc(x, y, r, 0, 2 * Math.PI)
+  }
+  // All white first: then no neighbour covers a blue line
+  for (const [colour, line] of BLUE_RING) {
+    ctx.strokeStyle = colour
+    ctx.lineWidth = line
+    for (const path of paths) ctx.stroke(path)
   }
 }
 
@@ -254,14 +282,12 @@ export function drawItems(ctx: CanvasRenderingContext2D, cam: Camera, width: num
 
   if (marked) {
     ctx.beginPath()
-    ctx.arc(panX + marked.x * zoom, panY + marked.z * zoom, Math.max((ASSETS.get(marked.asset)?.radius ?? 0) * marked.scale * zoom, MIN_RADIUS) + 3, 0, 2 * Math.PI)
-    // White under both marks: blue and red alone are hard to see on a dark picture
-    ctx.strokeStyle = '#fff'
-    ctx.lineWidth = 6
-    ctx.stroke()
-    ctx.strokeStyle = '#1565c0'
-    ctx.lineWidth = 3
-    ctx.stroke()
+    ctx.arc(panX + marked.x * zoom, panY + marked.z * zoom, ringAt(marked, zoom), 0, 2 * Math.PI)
+    for (const [colour, line] of BLUE_RING) {
+      ctx.strokeStyle = colour
+      ctx.lineWidth = line
+      ctx.stroke()
+    }
   }
 
   const gate = gates.find(({ id }) => id === selected), hole = holes.find(({ id }) => id === selected)

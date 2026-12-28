@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createAutosave } from './autosave.ts'
 import { createBridgeFinder } from './bridge-finder.ts'
-import { fitCamera, gridStep, panBy, screenToWorld, zoomAt } from './camera.ts'
+import { fitCamera, gridStep, panBy, screenToWorld, worldToScreen, zoomAt } from './camera.ts'
 import type { Camera } from './camera.ts'
 import type { Point } from './curve.ts'
 import { draw, drawGhost } from './draw.ts'
@@ -20,17 +20,18 @@ import { SelectionBar } from './SelectionBar.tsx'
 import type { Storage } from './store.ts'
 import { Tray } from './Tray.tsx'
 import type { TrayState } from './Tray.tsx'
-import { GARAGE, HIT, SLOP, middleOfBox } from './view.ts'
-import type { Middle, ViewControls } from './view.ts'
+import { GARAGE, HIT, SLOP, idsInBox, middleOfBox, showBox } from './view.ts'
+import type { Middle, Pixel, ViewControls } from './view.ts'
 import type { View3d } from './View3d.tsx'
 
-type FlatControls = ViewControls & { load: (file: Blob) => void }
+type FlatControls = ViewControls & { load: (file: Blob) => void; release: () => void } // release: of what a mouse button holds
 
 export function MapView({ storage }: { storage: Storage }) {
   const rootRef = useRef<HTMLElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const ghostRef = useRef<HTMLCanvasElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
   const positionRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
   const lengthRef = useRef<HTMLSpanElement>(null)
@@ -66,6 +67,10 @@ export function MapView({ storage }: { storage: Storage }) {
     if (!loaded) return setNote('The 3D view could not be loaded')
     const start = flat.current?.middle()
     if (!start) return
+    // A box, a row or a drag of several does not go on under the 3D view. Another drag does, and holds back undo until the button is up
+    flat.current?.dropBox()
+    const { tool: held, chosen } = editor.getSnapshot()
+    if (held === 'row' || chosen.length) flat.current?.release()
     // The screenshot is flat: its two tools have nothing to do in 3D
     const { tool } = editor.getSnapshot()
     if (tool === 'scale' || tool === 'picture') editor.setTool('select')
@@ -118,7 +123,7 @@ export function MapView({ storage }: { storage: Storage }) {
     let frame = 0
     let mouse: { x: number; y: number } | undefined
     // x and y: where the pointer was; a point drag has not moved until it passes SLOP
-    let drag: { id: number; x: number; y: number; point?: { from: Point; moved: boolean }; stroke?: boolean; turn?: { center: Point; moved: boolean }; picture?: { from: Place; angle?: number }; mark?: { moved: boolean } } | undefined
+    let drag: { id: number; x: number; y: number; point?: { from: Point; moved: boolean }; stroke?: boolean; turn?: { center: Point; moved: boolean }; picture?: { from: Place; angle?: number }; mark?: { moved: boolean }; box?: { from: Pixel; time: number; moved: boolean } } | undefined
     let space = false
     let sheet: ImageBitmap | undefined
     let pointed = false // by a mouse: a finger or a pen has no picture that follows it
@@ -171,7 +176,7 @@ export function MapView({ storage }: { storage: Storage }) {
       repaint()
     }
     const showCursor = () => {
-      canvas.style.cursor = drag && !drag.stroke ? (drag.point || drag.picture ? 'move' : 'grabbing') : space ? 'grab' : editor.getSnapshot().tool === 'picture' ? 'move' : editor.getSnapshot().tool === 'select' ? 'default' : 'crosshair'
+      canvas.style.cursor = drag && !drag.stroke && !drag.box ? (drag.point || drag.picture ? 'move' : 'grabbing') : space ? 'grab' : editor.getSnapshot().tool === 'picture' ? 'move' : editor.getSnapshot().tool === 'select' ? 'default' : 'crosshair'
     }
     // Until it has come, and if it is missing, the map shows shapes
     void fetch(TOP.file)
@@ -231,6 +236,20 @@ export function MapView({ storage }: { storage: Storage }) {
       },
       isPressed: () => drag !== undefined,
       space: holdSpace,
+      dropBox: () => {
+        if (!drag?.box) return
+        drag = undefined
+        showBox(boxRef.current)
+        showCursor()
+      },
+      release: () => {
+        if (!drag) return
+        controls.dropBox()
+        drag = undefined
+        picture.endDrag()
+        editor.endDrag()
+        showCursor()
+      },
     }
     flat.current = controls
     // The angle of the mouse around the middle of the picture, on screen
@@ -348,6 +367,12 @@ export function MapView({ storage }: { storage: Storage }) {
           return showCursor()
         }
         if (handle) return editor.extend(handle.kind, { at, time: event.timeStamp })
+        // With Shift, Select draws a box, also from a thing
+        if (tool === 'select' && event.shiftKey) {
+          canvas.setPointerCapture(event.pointerId)
+          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, box: { from: [mouse.x, mouse.y], time: event.timeStamp, moved: false } }
+          return showCursor()
+        }
         const hit = editor.press(at, HIT / camera.zoom, event.timeStamp, event.altKey)
         const { map, selection } = editor.getSnapshot()
         if (hit === 'done') return
@@ -358,6 +383,8 @@ export function MapView({ storage }: { storage: Storage }) {
         }
         const found = hit === 'item' && selection?.item !== undefined ? findItem(map, selection.item) : undefined
         if (found) point = { from: [found.value.x, found.value.z], moved: false }
+        // Chosen objects go from the place of the press
+        if (hit === 'item' && editor.getSnapshot().chosen.length) point = { from: at, moved: false }
         const from = hit === 'point' ? map.roads.find((road) => road.id === selection?.road)?.points[selection?.point ?? -1] : undefined
         if (from) point = { from: [from[0], from[1]], moved: false }
       }
@@ -379,6 +406,11 @@ export function MapView({ storage }: { storage: Storage }) {
         return showPosition()
       }
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y
+      if (drag.box) {
+        drag.box.moved ||= Math.hypot(dx, dy) > SLOP
+        if (drag.box.moved) showBox(boxRef.current, drag.box.from, [mouse.x, mouse.y])
+        return showPosition()
+      }
       if (drag.picture) {
         const { from, angle } = drag.picture
         if (angle === undefined) picture.move(from.x + dx / camera.zoom, from.z + dy / camera.zoom)
@@ -409,10 +441,15 @@ export function MapView({ storage }: { storage: Storage }) {
       if (drag?.id !== event.pointerId) return
       // lostpointercapture comes after pointerup, when drag is already gone
       if (drag.mark && !drag.mark.moved && event.type === 'pointerup') picture.addPoint(screenToWorld(camera, drag.x - canvas.getBoundingClientRect().left, drag.y - canvas.getBoundingClientRect().top))
-      drag = undefined
-      picture.endDrag()
-      editor.endDrag()
-      showCursor()
+      // Without pointerup the browser has taken the pointer: nothing is chosen
+      if (drag.box && event.type === 'pointerup') endBox(drag.box, event)
+      controls.release()
+    }
+    const endBox = ({ from, time, moved }: { from: Pixel; time: number; moved: boolean }, event: PointerEvent) => {
+      // A click is a click, also with Shift
+      if (!moved) return void editor.press(screenToWorld(camera, from[0], from[1]), HIT / camera.zoom, time, event.altKey)
+      const to = local(event.clientX, event.clientY)
+      editor.choose(idsInBox(editor.getSnapshot().map.objects, ({ x, z }) => worldToScreen(camera, [x, z]), from, [to.x, to.y]))
     }
     const onLeave = () => {
       mouse = undefined
@@ -440,6 +477,8 @@ export function MapView({ storage }: { storage: Storage }) {
         if (loaded?.shown) picture.move(loaded.place.x + (key === 'arrowright' ? step : key === 'arrowleft' ? -step : 0), loaded.place.z + (key === 'arrowdown' ? step : key === 'arrowup' ? -step : 0))
       } else if (key === 'delete' || key === 'backspace') editor.remove()
       else if (key === 'escape') {
+        controls.dropBox()
+        view3d.current?.dropBox()
         picture.clearPoints()
         editor.escape()
       }
@@ -501,6 +540,7 @@ export function MapView({ storage }: { storage: Storage }) {
       <div ref={stageRef} className='stage'>
         <canvas ref={canvasRef} hidden={view !== undefined} aria-label='Map, top view. The garage is locked.' />
         <canvas ref={ghostRef} className='ghost' hidden={view !== undefined} aria-hidden='true' />
+        <div ref={boxRef} className='box' hidden />
         {view && <view.Shown editor={editor} checker={checker} start={view.start} controls={view3d} ride={ride} showPlace={showPlace} fail={close3d} />}
         <Panel editor={editor}>
           <Files editor={editor} find={find} show={checker.show} saved={saved} off={storage.off} notice={storage.notice} />

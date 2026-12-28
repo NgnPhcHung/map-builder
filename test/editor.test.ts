@@ -1169,3 +1169,195 @@ test('only a selected road of two points or more can be extended', () => {
     assert.deepEqual([editor.getSnapshot().tool, editor.getSnapshot().extending], ['select', undefined], id)
   }
 })
+
+// -- Several objects --
+
+// Boxes on X: a from -0.925 to 0.925, b (the crown) from 7.1 to 12.9, c from 19.075 to 20.925
+const trio = () => [thing('a', 'Rock_Single_A', 0, -50), thing('b', 'Tree_Pine', 10, -45), thing('c', 'Rock_Single_A', 20, -55)]
+const chosenTrio = (patch: Partial<MapFile> = {}) => {
+  const editor = createEditor({ ...emptyMap(), objects: trio(), ...patch }, seeded())
+  editor.choose(['a', 'b', 'c'])
+  return editor
+}
+const spots = (editor: Editor) => editor.getSnapshot().map.objects.map(({ x, z }) => [x, z])
+const choice = (editor: Editor) => [editor.getSnapshot().chosen, editor.getSnapshot().selection]
+
+test('choose takes several objects, one object becomes the selection, and it ends another tool', () => {
+  const editor = createEditor({ ...emptyMap(), objects: trio() })
+  editor.setTool('brush')
+  editor.choose(['c', 'a'])
+  assert.deepEqual(choice(editor), [['a', 'c'], undefined])
+  assert.equal(editor.getSnapshot().tool, 'select')
+  assert.equal(editor.getSnapshot().canUndo, false)
+  editor.choose(['b'])
+  assert.deepEqual(choice(editor), [[], { item: 'b' }])
+  editor.choose([])
+  assert.deepEqual(choice(editor), [[], undefined])
+})
+
+test('ids of roads, walls, holes and gates are not taken', () => {
+  // Its own road id: the one of `straight` is the id of an object here
+  const editor = createEditor({ ...oneOfEach(), roads: [{ ...straight, id: 'r' }], objects: trio() })
+  editor.choose(['a', 'r', 'h', 'g', 'w', 'b', 'none'])
+  assert.deepEqual(choice(editor), [['a', 'b'], undefined])
+  editor.choose(['h', 'g', 'w', 'r', 'c'])
+  assert.deepEqual(choice(editor), [[], { item: 'c' }])
+})
+
+test('a drag of one chosen object moves all by the same metres, as one undo step', () => {
+  const editor = chosenTrio()
+  const before = spots(editor)
+  assert.equal(editor.press([0.5, -50], 1, 0), 'item')
+  assert.deepEqual(choice(editor), [['a', 'b', 'c'], undefined])
+  editor.dragTo([5.5, -48])
+  editor.dragTo([7.5, -47])
+  editor.endDrag()
+  assert.deepEqual(spots(editor), before.map(([x, z]) => [x + 7, z + 3]))
+  assert.deepEqual(choice(editor), [['a', 'b', 'c'], undefined])
+  editor.undo()
+  assert.deepEqual(spots(editor), before)
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('a click on a chosen object keeps the choice; a drag back to the start is no undo step', () => {
+  const editor = chosenTrio()
+  const map = editor.getSnapshot().map
+  click(editor, [10, -45])
+  editor.endDrag()
+  assert.deepEqual(choice(editor), [['a', 'b', 'c'], undefined])
+  editor.press([10, -45], 1, (time += 1000))
+  editor.dragTo([30, -45])
+  editor.dragTo([10, -45])
+  editor.endDrag()
+  assert.equal(editor.getSnapshot().map, map)
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('a dragged group stops at the limit of the map and keeps its distances', () => {
+  const editor = createEditor(withThings(thing('a', 'Rock_Single_A', 1990, -1990), thing('b', 'Rock_Single_A', 1995.3, -1980)))
+  editor.choose(['a', 'b'])
+  editor.press([1990, -1990], 1, 0)
+  editor.dragTo([2500, -2500])
+  editor.endDrag()
+  const [a, b] = editor.getSnapshot().map.objects
+  assert.deepEqual([b.x, a.z], [2000, -2000])
+  assert.ok(Math.abs(b.x - a.x - 5.3) < 1e-9 && Math.abs(b.z - a.z - 10) < 1e-9)
+  assert.ok(readMap(editor.getSnapshot().map).problems.every(({ level }) => level !== 'error'))
+})
+
+test('a copy of a group: new ids, all beside the group, chosen, one undo step', () => {
+  const editor = chosenTrio()
+  editor.copy()
+  const all = editor.getSnapshot().map.objects
+  assert.equal(all.length, 6)
+  const copies = all.slice(3)
+  assert.equal(new Set(all.map(({ id }) => id)).size, 6)
+  assert.deepEqual(choice(editor), [copies.map(({ id }) => id), undefined])
+  // The width of the whole group and 0.5 m
+  const way = 20.925 + 0.925 + 0.5
+  copies.forEach((copy, i) => assert.deepEqual(copy, { ...all[i], id: copy.id, x: all[i].x + way }))
+  editor.undo()
+  assert.equal(editor.getSnapshot().map.objects.length, 3)
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('a copy of a group at the limit of the map goes to -x, and with no room on both sides to nowhere', () => {
+  const editor = createEditor(withThings(thing('a', 'Rock_Single_A', 1990, 0), thing('b', 'Rock_Single_A', 1998, 0)))
+  editor.choose(['a', 'b'])
+  editor.copy()
+  const [a, b, c, d] = editor.getSnapshot().map.objects
+  assert.ok(Math.abs(a.x - c.x - 10.35) < 1e-9 && Math.abs(d.x - c.x - (b.x - a.x)) < 1e-9)
+
+  const wide = createEditor(withThings(thing('a', 'Rock_Single_A', -1500, 0), thing('b', 'Rock_Single_A', 1500, 0)))
+  wide.choose(['a', 'b'])
+  wide.copy()
+  const { map, notice, canUndo, chosen } = wide.getSnapshot()
+  assert.deepEqual([map.objects.length, notice, canUndo, chosen], [2, 'No room for a copy', false, ['a', 'b']])
+})
+
+test('at the object limit no part of a group is copied', () => {
+  const editor = createEditor(withThings(...Array.from({ length: LIMITS.objects - 1 }, (_, i) => thing(`o${i}`, 'Rock_Single_A', 0, 0))))
+  editor.choose(['o0', 'o1'])
+  editor.copy()
+  const { map, notice, canUndo } = editor.getSnapshot()
+  assert.deepEqual([map.objects.length, notice, canUndo], [LIMITS.objects - 1, `No more than ${LIMITS.objects} objects`, false])
+})
+
+test('Delete removes all chosen objects as one undo step', () => {
+  const editor = chosenTrio({ objects: [...trio(), thing('d', 'Rock_Single_A', 50, -50)] })
+  editor.remove()
+  assert.deepEqual(editor.getSnapshot().map.objects.map(({ id }) => id), ['d'])
+  assert.deepEqual(choice(editor), [[], undefined])
+  editor.undo()
+  assert.equal(editor.getSnapshot().map.objects.length, 4)
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('undo in the middle of a drag of a group gives the map from before, and the drag does not go on', () => {
+  const editor = chosenTrio()
+  const map = editor.getSnapshot().map
+  editor.press([0, -50], 1, 0)
+  editor.dragTo([30, -50])
+  editor.undo()
+  assert.equal(editor.getSnapshot().map, map)
+  editor.dragTo([60, -50])
+  editor.endDrag()
+  assert.equal(editor.getSnapshot().map, map)
+  assert.equal(editor.getSnapshot().canUndo, false)
+  assert.equal(editor.getSnapshot().canRedo, true)
+})
+
+test('undo and redo keep the ids of the choice that are still there', () => {
+  const editor = chosenTrio()
+  editor.copy()
+  const copies = editor.getSnapshot().chosen
+  editor.undo()
+  assert.deepEqual(choice(editor), [[], undefined])
+  editor.redo()
+  editor.choose(['a', copies[0]])
+  editor.undo()
+  // One is left: the normal selection
+  assert.deepEqual(choice(editor), [[], { item: 'a' }])
+  editor.redo()
+  editor.choose(['a', 'b'])
+  editor.press([0, -50], 1, (time += 1000))
+  editor.dragTo([1, -50])
+  editor.endDrag()
+  editor.undo()
+  assert.deepEqual(choice(editor), [['a', 'b'], undefined])
+})
+
+test('empty ground, Escape, another tool, select, another thing and a new map end the choice', () => {
+  const ends: [string, (editor: Editor) => void, Selection | undefined][] = [
+    ['empty ground', (editor) => click(editor, [100, -100]), undefined],
+    ['Escape', (editor) => editor.escape(), undefined],
+    ['another tool', (editor) => editor.setTool('brush'), undefined],
+    ['select', (editor) => editor.select('c'), { item: 'c' }],
+    ['a thing that is not chosen', (editor) => click(editor, [20, -55]), { item: 'c' }],
+    ['a new map', (editor) => editor.newMap(), undefined],
+  ]
+  for (const [what, end, selection] of ends) {
+    const editor = createEditor(withThings(...trio()))
+    editor.choose(['a', 'b'])
+    end(editor)
+    assert.deepEqual(choice(editor), [[], selection], what)
+  }
+  const editor = createEditor(withThings(...trio()))
+  editor.choose(['a', 'b'])
+  editor.setTool('select')
+  assert.deepEqual(editor.getSnapshot().chosen, ['a', 'b'])
+})
+
+test('an id twice in the map does not break the choice', () => {
+  const editor = createEditor(withThings(thing('a', 'Rock_Single_A', 0, -50), thing('a', 'Rock_Single_A', 5, -50), thing('b', 'Tree_Pine', 10, -45)))
+  editor.choose(['a', 'b'])
+  assert.deepEqual(editor.getSnapshot().chosen, ['a', 'a', 'b'])
+  editor.press([5, -50], 1, 0)
+  editor.dragTo([6, -50])
+  editor.endDrag()
+  assert.deepEqual(spots(editor), [[1, -50], [6, -50], [11, -45]])
+  editor.copy()
+  assert.equal(new Set(editor.getSnapshot().map.objects.slice(3).map(({ id }) => id)).size, 3)
+  editor.remove()
+  assert.equal(editor.getSnapshot().map.objects.length, 3)
+})

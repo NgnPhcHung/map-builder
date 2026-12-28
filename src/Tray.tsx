@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { ASSETS, GRASS_KINDS, HOLES, WALL_KINDS } from './assets.ts'
 import type { GrassKind } from './assets.ts'
-import { BRUSH_RADIUS } from './brush.ts'
+import { BRUSH_RADIUS, ROW_GAP } from './brush.ts'
 import type { Density } from './brush.ts'
 import { Card } from './Card.tsx'
 import { WIDTHS, isCardTool } from './editor.ts'
@@ -30,6 +30,7 @@ const HINTS: Record<Tool, string> = {
   wet: ROAD_HINT,
   object: 'Click to place one object.',
   brush: 'Hold and paint. Alt + paint removes this group. Escape cancels the stroke. Space + drag moves the map.',
+  row: 'Hold and drag a line: the ticked kinds stand along it at an equal distance. Escape cancels the row. Space + drag moves the map.',
   grass: 'Hold and paint. Alt + paint removes all grass. Escape cancels the stroke. Space + drag moves the map.',
   hole: 'Click on a road to place a hole.',
   gate: 'Click to place a gate, 0 or 2 in a map. Near a road end it snaps to the end.',
@@ -41,12 +42,15 @@ const HINTS: Record<Tool, string> = {
 const RANDOM_HINTS: Partial<Record<Tool, string>> = {
   object: 'Click to place a random number of objects in a random circle.',
   brush: 'Hold and paint: each stroke has a random radius, density and mix of the ticked kinds. Alt + paint removes this group. Escape cancels the stroke.',
+  row: 'Hold and drag a line: each row has a random mix of the ticked kinds. Escape cancels the row. Space + drag moves the map.',
   grass: 'Hold and paint: each stroke has a random kind of grass and radius. Alt + paint removes all grass. Escape cancels the stroke.',
   hole: 'Click on a road to place 1 to 4 random holes.',
   wall: 'Click near a road to place a random wall that faces the road.',
 }
 
 type Content = { modes?: ReactNode; cards?: ReactNode; fields?: ReactNode }
+
+const BOX_HINT = 'Shift + drag draws a box around objects, to move, copy or delete them together.'
 
 const sizeOf = (name: string) => sizeText(CARDS.metres[name])
 
@@ -63,10 +67,10 @@ function roads(editor: Editor, { tool }: EditorState): Content {
   return { cards: ROADS.map(([surface, label]) => <Card key={surface} name={surface} label={label} size={`${WIDTHS[surface]} m`} pressed={tool === surface} onClick={() => editor.setTool(surface)} />) }
 }
 
-/** One places the kind of one card, Brush paints the ticked kinds of one group. */
-function nature(editor: Editor, { tool, kind, brush, randomOn, scatterGroup, painting }: EditorState): Content {
-  const brushing = tool === 'brush'
-  const shownGroup = brushing ? brush.group : scatterGroup
+/** One places the kind of one card, Brush paints the ticked kinds of one group and Row stands them along a line. */
+function nature(editor: Editor, { tool, kind, brush, randomOn, scatterGroup, painting, rowGap }: EditorState): Content {
+  const mixing = tool === 'brush' || tool === 'row' // the ticked kinds, not one card
+  const shownGroup = mixing ? brush.group : scatterGroup
   const kinds = GROUPS.find(({ group }) => group === shownGroup)?.kinds ?? []
   const chosen = familyOf(kind)
   const shapes = shapesOf(chosen)
@@ -74,26 +78,27 @@ function nature(editor: Editor, { tool, kind, brush, randomOn, scatterGroup, pai
   return {
     modes: (
       <>
-        <button type='button' aria-pressed={!brushing} onClick={() => editor.setTool('object')}>One</button>
-        <button type='button' aria-pressed={brushing} onClick={() => editor.setTool('brush')}>Brush</button>
+        <button type='button' aria-pressed={!mixing} onClick={() => editor.setTool('object')}>One</button>
+        <button type='button' aria-pressed={tool === 'brush'} onClick={() => editor.setTool('brush')}>Brush</button>
+        <button type='button' aria-pressed={tool === 'row'} onClick={() => editor.setTool('row')}>Row</button>
         <span />
-        {GROUPS.map(({ group, label }) => <button key={group} type='button' aria-pressed={shownGroup === group} onClick={() => (brushing ? editor.setBrush({ group }) : editor.setScatterGroup(group))}>{label}</button>)}
+        {GROUPS.map(({ group, label }) => <button key={group} type='button' aria-pressed={shownGroup === group} onClick={() => (mixing ? editor.setBrush({ group }) : editor.setScatterGroup(group))}>{label}</button>)}
       </>
     ),
     cards: kinds.map((family) => {
       // The chosen shape, or A for a random one
-      const picture = !brushing && family === chosen && ASSETS.has(kind) ? kind : (shapesOf(family)[0] ?? family)
+      const picture = !mixing && family === chosen && ASSETS.has(kind) ? kind : (shapesOf(family)[0] ?? family)
       return (
         <Card
           key={family}
           name={picture}
           label={labelOf(family)}
           size={sizeOf(picture)}
-          pressed={brushing ? brush.kinds.includes(family) : !randomOn && family === chosen}
-          // The brush keeps one kind: the last ticked card cannot be taken away
-          disabled={brushing && brush.kinds.length === 1 && brush.kinds[0] === family}
+          pressed={mixing ? brush.kinds.includes(family) : !randomOn && family === chosen}
+          // The mix keeps one kind: the last ticked card cannot be taken away
+          disabled={mixing && brush.kinds.length === 1 && brush.kinds[0] === family}
           onClick={() => {
-            if (brushing) return editor.toggleKind(family)
+            if (mixing) return editor.toggleKind(family)
             // The card of the chosen kind keeps the chosen shape
             if (family !== chosen) editor.setKind(family)
             editor.setRandom(false)
@@ -104,7 +109,12 @@ function nature(editor: Editor, { tool, kind, brush, randomOn, scatterGroup, pai
     fields: (
       <>
         <RandomSwitch editor={editor} on={randomOn} />
-        {brushing ? (
+        {tool === 'row' ? (
+          <>
+            <NumberField label='Distance (m)' shown={rowGap} min={ROW_GAP.min} max={ROW_GAP.max} commit={(metres) => editor.setRowGap(metres)} />
+            {rolled && <p>Next row: {rolled.kinds.map(labelOf).join(', ')}</p>}
+          </>
+        ) : tool === 'brush' ? (
           <>
             <NumberField label='Radius (m)' shown={(rolled ?? brush).radius} min={BRUSH_RADIUS.min} max={BRUSH_RADIUS.max} disabled={randomOn} commit={(radius) => editor.setBrush({ radius })} />
             <div>
@@ -189,7 +199,7 @@ export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray
   }
 
   // The hint of a selected road or thing stays with its fields, in the bar above the tray
-  const hint = (randomOn && RANDOM_HINTS[tool]) || HINTS[tool]
+  const hint = open === 'select' && !state.selection && !state.chosen.length ? BOX_HINT : (randomOn && RANDOM_HINTS[tool]) || HINTS[tool]
   const { modes, cards, fields } = CONTENT[open]?.(editor, state) ?? {}
 
   return (
