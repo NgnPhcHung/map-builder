@@ -1,5 +1,5 @@
 // Reads the model files into one simple form, for the map, the pictures of the tray and the tests in Node
-import { BufferAttribute, BufferGeometry, Group, Mesh, MeshStandardMaterial } from 'three'
+import { BufferAttribute, BufferGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
 import type { Object3D } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
@@ -25,11 +25,16 @@ function loaderOf(read: Read) {
     }
   }
   const shapes = (file: ModelFile, names: string[]) => load(file, (scene) => shapesOf(scene, names))
-  return { load, shapes }
+  return { loader, load, shapes }
 }
 
 /** The grass blades: grass.glb by mesh name, as `shapes`. Only for the pictures of the tray: the map shows flat colours. */
-export const loadPlates = (read: Read) => loaderOf(read).shapes('grass.glb', ['position', 'color'])
+export function loadPlates(read: Read) {
+  const { loader, shapes } = loaderOf(read)
+  // No shape in use has a picture, and Node cannot read the one of the far light grass
+  loader.register(() => ({ name: 'NO_PICTURES', loadTexture: () => Promise.resolve(new Texture()) }))
+  return shapes('grass.glb', ['position', 'color'])
+}
 
 export async function loadModels(read: Read): Promise<Models> {
   const { load, shapes } = loaderOf(read)
@@ -58,11 +63,11 @@ export async function loadModels(read: Read): Promise<Models> {
   return { shapes: new Map([...nature, ...wall, ...road]), kit, plants, home }
 }
 
-/** The meshes by name, without the collision shapes, each attribute as 3 floats. */
+/** The meshes by name, without the collision shapes and the light grass, which is for the game only. Each attribute as 3 floats. */
 function shapesOf(scene: Object3D, names: string[]): Map<string, BufferGeometry> {
   const shapes = new Map<string, BufferGeometry>()
   scene.traverse((object) => {
-    if (!(object instanceof Mesh) || object.name.includes('_Hull_')) return
+    if (!(object instanceof Mesh) || object.name.includes('_Hull_') || object.name.startsWith('Grass_Little_')) return
     const source: BufferGeometry = object.geometry
     const geometry = new BufferGeometry()
     for (const name of names) {

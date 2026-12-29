@@ -111,9 +111,10 @@ Sizes are in `../3d-research/nature/nature-spec.md` and `../3d-research/road/roa
 ### Grass squares (approved by Big Boss, 2026-12-27; built in the editor, not in the game yet)
 
 - One entry for each plate name, with a list of `[column, row, turn]`. The middle of a square is at x = `column * 4 + 2`, z = `row * 4 + 2`. `turn` is 0 to 3 quarter turns, positive as in Three.js. No scale. A square has one plate.
-- Names: `Grass_Field_High` and `Grass_Field_Low` with `_A`, `_B`; `Grass_Field_Mix`, `Grass_Plate_High`, `Grass_Plate_Low` and `Grass_Plate_Mix` with `_A`, `_B`, `_C`. The two names with `_Far` are for the game only, never in the file. Sizes and rules: `../3d-research/grass/grass-spec.md`.
+- Names: `Grass_Field_High` and `Grass_Field_Low` with `_A`, `_B`; `Grass_Field_Mix`, `Grass_Plate_High`, `Grass_Plate_Low` and `Grass_Plate_Mix` with `_A`, `_B`, `_C`. The names with `_Far` and the light grass (`Grass_Little_*`) are for the game only, never in the file. Sizes and rules: `../3d-research/grass/grass-spec.md`.
 - `Grass_Field_Mix_A` is the border between high and normal grass. Its high side for turn 0, 1, 2, 3 is -Z, -X, +Z, +X.
 - The editor chooses the plate and the turn, so the game needs no rule for them.
+- A painted High field takes `Grass_Field_High_B`, the dark one, for about 1 of 3 squares.
 - A square may touch or cross a road. The game leaves out the blades nearer than 0.4 m to the road edge and the ground part of such a plate. "Nearer" counts from the foot of a blade. `modeling` tested this on the game road with this grid (2026-12-27): it works, also in bends; high blades can hang over the road edge a little. Not tested: junctions, dirt roads, raised roads. Without this cut the game would leave out the whole square, and about 3 m beside the road would stay bare. The file is the same.
 - Grass is only for flat ground: the game leaves out squares where the ground is not at height 0. The editor can paint there too and gives no warning.
 - A file with an unknown plate name, a square that is not in whole numbers or a square more than 2,000 m from 0 is not opened.

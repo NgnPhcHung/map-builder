@@ -45,7 +45,7 @@ function wall(name: string): Object3D {
 }
 
 function grass(kind: GrassKind): Object3D {
-  const ground = new Mesh(new BoxGeometry(GRASS_SIZE, 0.02, GRASS_SIZE).translate(0, -0.02, 0), new MeshLambertMaterial({ color: '#668c3f' }))
+  const ground = new Mesh(new BoxGeometry(GRASS_SIZE, 0.02, GRASS_SIZE).translate(0, -0.02, 0), new MeshLambertMaterial({ color: '#4f6e31' }))
   // The last plate: of a mixed field the first one is the border
   const name = grassNames(kind).at(-1) ?? ''
   return new Group().add(ground, mesh(plates.get(name), name))

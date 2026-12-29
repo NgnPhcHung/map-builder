@@ -49,7 +49,8 @@ export function createGrassStroke(map: MapFile, { kind, radius }: GrassBrush, er
   const walls = map.walls.map(areaOf)
   // Without gates the map is separate, so it has the garage
   const garage = map.gates.length === 0 ? [HOUSE, KEEP_FREE] : []
-  const names = grassNames(kind)
+  // A High field has the dark _B only on 1 of 3 squares: _A is in the list twice
+  const names = kind === 'Field_High' ? [...grassNames(kind), ...grassNames(kind).slice(0, 1)] : grassNames(kind)
 
   const put = (asset: string, column: number, row: number, turn = Math.floor(random() * 4)) => squares.set(keyOf(column, row), { asset, plate: [column, row, turn] })
 

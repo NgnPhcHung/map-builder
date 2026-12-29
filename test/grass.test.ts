@@ -436,3 +436,13 @@ test('a list of an opened map is not changed in place', () => {
   click(editor, middle(50, 50), 'Field_High')
   assert.equal(JSON.stringify(list), text)
 })
+
+test('a painted High field has about 1 of 3 squares _B, other two-shape kinds about half', () => {
+  for (const [kind, min, max] of [['Field_High', 0.28, 0.38], ['Field_Low', 0.45, 0.55]] as const) {
+    const editor = start({}, 11)
+    for (let i = 0; i < 4; i++) click(editor, middle(50 + i * 40, 50), kind, 50)
+    const names = [...cells(map(editor)).values()].map(({ asset }) => asset)
+    const share = names.filter((name) => name.endsWith('_B')).length / names.length
+    assert.ok(share >= min && share <= max, `${kind} ${share}`)
+  }
+})
