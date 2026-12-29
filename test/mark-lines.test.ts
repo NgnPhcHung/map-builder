@@ -164,6 +164,18 @@ test('the brush circle is at the mouse with its radius, the draft ends at the mo
   assert.deepEqual(lines([20, 0]), lines())
 })
 
+test('a road drawn by hand has no line to the mouse: the draft ends there', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  editor.press([0, 0], 1, 1000)
+  editor.paintTo([20, 0])
+  // The mouse can be away from the last point: past a limit the draft stays behind
+  const lines = mouseLines(editor.getSnapshot(), [20, 20])
+  assert.equal(lines.length, 1)
+  near(lines[0][lines[0].length - 1][2], 0)
+  assert.deepEqual(lines, mouseLines(editor.getSnapshot(), undefined))
+})
+
 test('a road of one point has no lines and nothing throws', () => {
   const roads = [road('none', []), road('one', [[0, 0]]), road('two', [[5, 5], [5, 5]])]
   const map = mapOf({

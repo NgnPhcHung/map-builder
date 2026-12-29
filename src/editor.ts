@@ -7,6 +7,7 @@ import { BRUSH_RADIUS, ROW_GAP, createRow, createStroke } from './brush.ts'
 import type { Brush, Density } from './brush.ts'
 import { alongOf, distanceToRoad, distanceToSegment, lineOf, stepsOf } from './curve.ts'
 import type { Point, RoadPoint } from './curve.ts'
+import { createFreehand } from './freehand.ts'
 import { createGrassStroke } from './grass.ts'
 import type { GrassBrush } from './grass.ts'
 import { heightAt, heightOf, withHeight } from './heights.ts'
@@ -16,6 +17,7 @@ import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
 import { heightBeside, lengthOf, nearestOn, pointAt, roadOfHole } from './road-shape.ts'
+import { HIT, SLOP } from './view.ts'
 import { areaOf, nextStraight, otherSide, placesOf, withKind } from './walls.ts'
 
 export type Surface = Road['surface']
@@ -39,6 +41,7 @@ export type EditorState = {
   readonly chosen: readonly string[] // ids of objects; never together with `selection`
   readonly draft: readonly RoadPoint[] // the road being drawn, not in the map yet
   readonly extending?: { road: string; end: 'start' | 'end' } // the draft goes on from that end; its first point is that end
+  readonly drawing: boolean // the draft is drawn by hand now: it ends at the mouse
   readonly notice: string // why the last action was refused
   readonly canUndo: boolean
   readonly canRedo: boolean
@@ -52,6 +55,7 @@ const COPY_GAP = 0.5 // metres between a thing and its copy
 const HOLE_COPY_REACH = 20 // metres along its road
 const NO_COPY = 'No room for a copy'
 const ROW_DEFAULT = 5 // metres between the things of a row
+const HAND_LIMIT = 1.5 // metres that a road drawn by hand may be from the mouse, or SLOP pixels if that is more
 const NONE: readonly string[] = [] // nothing is chosen
 
 const clamp = (value: number) => Math.min(LIMITS.coordinate, Math.max(-LIMITS.coordinate, value))
@@ -151,6 +155,14 @@ export function extendedRoad(road: Road, end: 'start' | 'end', added: readonly R
   return { ...road, points: end === 'start' ? [...points.reverse(), ...road.points] : [...road.points, ...points] }
 }
 
+/** The map with the draft in it as a road, as the release of the button or Enter makes it. */
+export function mapWithDraft({ map, tool, draft, extending }: Pick<EditorState, 'map' | 'tool' | 'draft' | 'extending'>, id: string = crypto.randomUUID()): MapFile {
+  if (draft.length < 2) return map
+  if (extending) return { ...map, roads: map.roads.map((road) => (road.id === extending.road ? extendedRoad(road, extending.end, draft.slice(1)) : road)) }
+  if (!isRoadTool(tool)) return map
+  return { ...map, roads: [...map.roads, { id, surface: tool, width: WIDTHS[tool], points: [...draft] }] }
+}
+
 export const emptyMap = (): MapFile => ({ version: 1, id: crypto.randomUUID(), gates: [], roads: [], objects: [], walls: [], holes: [] })
 
 /** A map with no grass has no grass field, so it is saved byte for byte as a map from before the grass. */
@@ -176,6 +188,9 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   let wallKind = 'Wall_Stone'
   let draft: readonly RoadPoint[] = []
   let extending: EditorState['extending']
+  // A press of a road tool, until its release. `before` and `pressed`: the draft before and after it.
+  // `moved`: the mouse has drawn. `full`: a limit stopped it.
+  let hand: { before: readonly RoadPoint[]; pressed: readonly RoadPoint[]; add: (at: Point) => Point[]; at: Point; tolerance: number; moved?: boolean; full?: boolean } | undefined
   const kindsOf = (group: Asset['group']) => GROUPS.find((item) => item.group === group)?.kinds ?? []
   const off = new Set<string>() // kinds taken out of the brush mix
   let brush: Brush = { group: 'tree', kinds: kindsOf('tree'), radius: 8, density: 'normal' }
@@ -206,7 +221,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   let last: { at: Point; time: number; plus?: boolean } | undefined
 
   const listeners = new Set<() => void>()
-  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), rowGap, chosen, draft, extending, notice, canUndo: past.length > 0 || draft.length > (extending ? 1 : 0), canRedo: future.length > 0 && !draft.length })
+  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), rowGap, chosen, draft, extending, drawing: hand !== undefined && draft !== hand.pressed, notice, canUndo: past.length > 0 || draft.length > (extending ? 1 : 0), canRedo: future.length > 0 && !draft.length })
   let state = snapshot()
   const emit = () => {
     state = snapshot()
@@ -233,8 +248,46 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     return found && `${found.value.x} ${found.value.z} ${found.value.turn}`
   }
 
-  /** One move of the brush or the eraser. */
+  /** A point of the draft at this place: a longer road goes on at the height of its end. */
+  const placed = (at: Point): RoadPoint => (extending ? withHeight(at, heightOf(draft[0])) : at)
+
+  /** The roads of the map with this draft in them. */
+  const withDraft = (next: readonly RoadPoint[]) => {
+    const longer = extending
+    return longer ? map.roads.map((road) => (road.id === longer.road ? extendedRoad(road, longer.end, next.slice(1)) : road)) : [...map.roads, { points: next }]
+  }
+
+  /** The press can go on as a drag: the road then follows the mouse. */
+  const startHand = (before: readonly RoadPoint[], at: Point, tolerance: number) => {
+    const [x, z] = draft[draft.length - 1]
+    const { add } = createFreehand([x, z], Math.max(HAND_LIMIT, (tolerance * SLOP) / HIT))
+    hand = { before, pressed: draft, add, at, tolerance }
+  }
+
+  /** One move of a road drawn by hand. */
+  const drawTo = (where: Point) => {
+    if (!hand || hand.full) return
+    const { add, pressed, at: press, tolerance } = hand
+    const at = inside(where)
+    const drawn = add(at)
+    // Back at its press with no point kept, it is a click again
+    let next = drawn.length < 2 && distance(at, press) <= tolerance ? pressed : [...pressed, ...drawn.map(placed)]
+    if (next === draft) return
+    const refused = tooMuch(withDraft(next))
+    if (refused) {
+      // What is shown stays: points cut off the new list would take the end back
+      hand.full = true
+      next = draft
+      notice = refused
+    }
+    hand.moved = true
+    draft = next
+    emit()
+  }
+
+  /** One move of the brush, the eraser or a road drawn by hand. */
   const paintTo = (where: Point) => {
+    if (hand) return drawTo(where)
     if (!stroke) return
     const at = inside(where), from = stroke.at
     stroke.at = at
@@ -277,8 +330,26 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     emit()
   }
 
+  /** The release after a drag by hand ends the road. A press that has drawn nothing is a click: its point stays. */
+  const endHand = () => {
+    if (hand && draft !== hand.pressed) finish()
+    hand = undefined
+  }
+
+  /** What a drag by hand has drawn goes: the draft from before its press is back. False with nothing drawn. */
+  const dropHand = () => {
+    if (!hand?.moved) return false
+    draft = hand.before
+    hand = undefined
+    last = undefined
+    notice = ''
+    emit()
+    return true
+  }
+
   const endDrag = () => {
     endStroke()
+    endHand()
     grabbed = undefined
     if (!drag) return
     const { before, selection } = drag
@@ -527,10 +598,10 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   /** Ends the longer road. With `keep` the new points go into it, as one step. */
   const endExtend = (keep: boolean) => {
     if (!extending) return
-    const { road: id, end } = extending
+    const { road: id } = extending
     const road = map.roads.find((item) => item.id === id)
     if (!keep) notice = ''
-    else if (road && draft.length > 1) change({ roads: map.roads.map((item) => (item === road ? extendedRoad(road, end, draft.slice(1)) : item)) })
+    else if (road && draft.length > 1) change(mapWithDraft({ map, tool, draft, extending }))
     extending = undefined
     draft = []
     tool = 'select'
@@ -540,15 +611,24 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   }
 
   const finish = () => {
-    if (extending) return endExtend(true)
-    if (!draft.length || !isRoadTool(tool)) return
-    if (draft.length >= 2) {
-      const id = crypto.randomUUID()
-      change({ roads: [...map.roads, { id, surface: tool, width: WIDTHS[tool], points: [...draft] }] })
-      selection = { road: id }
+    // It ends a drag by hand too. A drag is no click, and the message of a limit that stopped it stays
+    const cut = hand?.full ? notice : ''
+    if (hand?.moved) last = undefined
+    hand = undefined
+    if (extending) endExtend(true)
+    else if (draft.length && isRoadTool(tool)) {
+      if (draft.length >= 2) {
+        const id = crypto.randomUUID()
+        change(mapWithDraft({ map, tool, draft, extending }, id))
+        selection = { road: id }
+      }
+      draft = []
+      emit()
     }
-    draft = []
-    emit()
+    if (cut) {
+      notice = cut
+      emit()
+    }
   }
 
   const removeDraftPoint = () => {
@@ -559,17 +639,19 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     emit()
   }
 
-  const addDraftPoint = (at: Point, tolerance: number) => {
+  /** False when the point was refused. */
+  const addDraftPoint = (at: Point, tolerance: number): boolean => {
     const end = draft.at(-1)
-    if (end && distance(end, at) <= tolerance) return
-    const next: RoadPoint[] = [...draft, extending ? withHeight(at, heightOf(draft[0])) : at]
-    const longer = extending
-    notice = tooMuch(longer ? map.roads.map((road) => (road.id === longer.road ? extendedRoad(road, longer.end, next.slice(1)) : road)) : [...map.roads, { points: next }]) ?? ''
-    if (!notice) {
+    if (end && distance(end, at) <= tolerance) return true
+    const next = [...draft, placed(at)]
+    const refused = tooMuch(withDraft(next))
+    notice = refused ?? ''
+    if (!refused) {
       draft = next
       selection = undefined
     }
     emit()
+    return !refused
   }
 
   const insertPoint = (id: string, at: Point) => {
@@ -774,7 +856,13 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       last = double && (tool === 'select' || isRoadTool(tool)) ? undefined : { at, time }
       if (isRoadTool(tool)) {
         if (double) finish()
-        else addDraftPoint(at, tolerance)
+        else {
+          const before = draft
+          if (addDraftPoint(at, tolerance)) {
+            startHand(before, at, tolerance)
+            return 'stroke'
+          }
+        }
         return 'done'
       }
       if (isPlaceTool(tool)) {
@@ -848,6 +936,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       map = { ...map, roads: withRoad(id, { points: road.points.with(point, withHeight(road.points[point], next)) }) }
       emit()
     },
+    dropHand,
     endDrag,
     finish,
     removeDraftPoint,
@@ -859,6 +948,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
         notice = ''
         return emit()
       }
+      if (dropHand()) return
       endDrag()
       if (extending) return endExtend(false)
       if (draft.length) draft = []
@@ -875,6 +965,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     },
 
     remove: () => {
+      // During a drag by hand the last point is under the mouse: there is nothing to take
+      if (hand?.moved) return
       endDrag()
       if (draft.length) return removeDraftPoint()
       if (chosen.length) {
@@ -987,8 +1079,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       emit()
     },
 
-    /** Draws the selected road on from one of its ends. Ends as a new road ends; Escape drops the new points. `click`: the one on a (+). */
-    extend: (end: 'start' | 'end', click?: { at: Point; time: number }) => {
+    /** Draws the selected road on from one of its ends. Ends as a new road ends; Escape drops the new points. `click`: the one on a (+); it can go on as a drag. */
+    extend: (end: 'start' | 'end', click?: { at: Point; tolerance: number; time: number }) => {
       endDrag()
       const road = selectedRoad()
       if (!road || road.points.length < 2) return
@@ -997,6 +1089,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       tool = road.surface
       selection = undefined
       last = click && { at: inside(click.at), time: click.time, plus: true }
+      if (click) startHand(draft, inside(click.at), click.tolerance)
       notice = ''
       emit()
     },

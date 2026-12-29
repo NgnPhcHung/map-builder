@@ -120,9 +120,10 @@ export function roadMesh(road: Road, bridges: readonly Bridge[], colours: { road
   // Corners counter-clockwise seen from outside
   const face = (into: number[], colour: Colour, corners: Point3[]) => {
     const first = mesh.position.length / 3
-    for (const corner of corners) {
-      mesh.position.push(...corner)
-      mesh.color.push(...colour)
+    // Number by number: a spread is slow, and a long road has 140,000 corners
+    for (const [x, y, z] of corners) {
+      mesh.position.push(x, y, z)
+      mesh.color.push(colour[0], colour[1], colour[2])
     }
     into.push(first, first + 1, first + 2, first, first + 2, first + 3)
   }

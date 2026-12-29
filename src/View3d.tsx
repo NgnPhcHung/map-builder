@@ -4,8 +4,8 @@ import type { RefObject } from 'react'
 import { WebGLRenderer } from 'three'
 import type { Bridge } from './bridges.ts'
 import { gridStep } from './camera.ts'
-import type { Point } from './curve.ts'
-import { isPaintTool, isPlaceTool } from './editor.ts'
+import type { Point, RoadPoint } from './curve.ts'
+import { isPaintTool, isPlaceTool, mapWithDraft } from './editor.ts'
 import type { Editor } from './editor.ts'
 import type { MapFile } from './map-file.ts'
 import { createMarks } from './marks.ts'
@@ -72,7 +72,7 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
     }
     const top = createTopView(canvas, start)
     let mapScene: MapScene | undefined
-    let drawn: { map: MapFile; bridges: readonly Bridge[] } | undefined // what the scene shows
+    let drawn: { map: MapFile; hand?: readonly RoadPoint[]; bridges: readonly Bridge[] } | undefined // what the scene shows; `hand`: a road drawn by hand now
     let marks: Marks | undefined
     let tools: ReturnType<typeof createTools> | undefined
     let mouse: Point | undefined // the place of the mouse on the ground
@@ -100,11 +100,13 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
     }
     /** The scene gets the newest map: for a picture, and before a look at what is under the mouse. */
     const newest = () => {
-      const { map } = editor.getSnapshot()
+      const state = editor.getSnapshot()
       const { bridges } = checker.getSnapshot()
-      if (mapScene && (map !== drawn?.map || bridges !== drawn.bridges)) {
-        mapScene.update(map, bridges)
-        drawn = { map, bridges }
+      const hand = state.drawing ? state.draft : undefined
+      if (mapScene && (state.map !== drawn?.map || hand !== drawn.hand || bridges !== drawn.bridges)) {
+        // Only the scene has the road before the release: the saved map, undo and the check do not
+        mapScene.update(hand ? mapWithDraft(state) : state.map, bridges)
+        drawn = { map: state.map, hand, bridges }
       }
     }
     const paint = () => {

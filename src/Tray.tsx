@@ -20,7 +20,7 @@ const DENSITIES: Density[] = ['thin', 'normal', 'dense']
 // Normal is the Low plates
 const GRASS_LABELS: Record<GrassKind, string> = { Field_High: 'High field', Plate_High: 'High plate', Field_Low: 'Normal field', Plate_Low: 'Normal plate', Field_Mix: 'Mixed field', Plate_Mix: 'Mixed plate' }
 
-const ROAD_HINT = 'Click to add points. Enter or double click ends, Escape cancels, Backspace removes the last point.'
+const ROAD_HINT = 'Click to add points, or hold and drag to draw. Enter, double click or release after a drag ends, Escape cancels, Backspace removes the last point.'
 
 const HINTS: Record<Tool, string> = {
   select: '',

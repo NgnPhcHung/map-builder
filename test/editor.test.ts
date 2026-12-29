@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MAX_STEPS, createEditor, emptyMap, hitTest } from '../src/editor.ts'
+import { MAX_STEPS, WIDTHS, createEditor, emptyMap, hitTest, mapWithDraft } from '../src/editor.ts'
 import type { Editor, Selection, Tool } from '../src/editor.ts'
 import type { Point, RoadPoint } from '../src/curve.ts'
 import { bridgesOf } from '../src/bridges.ts'
@@ -411,7 +411,7 @@ test('two clicks on a seen road put a point in', () => {
 test('a placing tool does not care what was seen', () => {
   const editor = climbing()
   editor.setTool('asphalt')
-  assert.equal(editor.press([0, 0], 1, 1000, false, { item: 'o' }), 'done')
+  assert.equal(editor.press([0, 0], 1, 1000, false, { item: 'o' }), 'stroke')
   editor.press([20, 0], 1, 2000, false, { road: 'a', point: 1 })
   assert.deepEqual(editor.getSnapshot().draft, [[0, 0], [20, 0]])
   assert.equal(editor.getSnapshot().selection, undefined)
@@ -1030,7 +1030,7 @@ test('the second click of a double click on a (+) adds no point and does not end
   const ends: ['start' | 'end', Point][] = [['start', [-2, 0]], ['end', [42, 0]]]
   for (const [end, plus] of ends) {
     const { editor, start } = extendable()
-    editor.extend(end, { at: plus, time: (time += 1000) })
+    editor.extend(end, { at: plus, tolerance: 1, time: (time += 1000) })
     editor.press(plus, 1, time + 100)
     const state = editor.getSnapshot()
     assert.deepEqual([state.draft.length, state.extending], [1, { road: 'a', end }])
@@ -1043,7 +1043,7 @@ test('the second click of a double click on a (+) adds no point and does not end
 
 test('a quick click away from the (+) is a click of its own', () => {
   const { editor } = extendable()
-  editor.extend('end', { at: [42, 0], time: (time += 1000) })
+  editor.extend('end', { at: [42, 0], tolerance: 1, time: (time += 1000) })
   editor.press([60, 0], 1, time + 100)
   assert.equal(editor.getSnapshot().draft.length, 2)
 })
@@ -1362,4 +1362,318 @@ test('a slanted row ends at the limit of the map, on the pulled line', () => {
     assert.ok(Math.abs(z - (-60 + (x - 1900) / 5)) < 1e-6, `${x} ${z}`)
     assert.ok(x <= LIMITS.coordinate && Math.abs(z) <= LIMITS.coordinate, `${x} ${z}`)
   }
+})
+
+// -- A road drawn by hand --
+
+/** The press at the first place, then the mouse at the others, with the button still down. */
+const drag = (editor: Editor, [from, ...places]: Point[]) => {
+  click(editor, from)
+  for (const at of places) editor.paintTo(at)
+}
+const roadPointsOf = (editor: Editor) => roads(editor).map((road) => road.points)
+
+test('a press of a road tool can go on as a drag; a double click and a refused point cannot', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  assert.equal(click(editor, [0, 0]), 'stroke')
+  // On the last point: no point is added, and a drag can go on from it
+  assert.equal(click(editor, [0.5, 0]), 'stroke')
+  assert.equal(click(editor, [30, 0]), 'stroke')
+  assert.equal(editor.press([30, 0], 1, time + 100), 'done')
+  assert.deepEqual(roadPointsOf(editor), [[[0, 0], [30, 0]]])
+
+  const full = createEditor({ ...emptyMap(), roads: Array.from({ length: LIMITS.roads }, (_, i) => asphalt(`r${i}`, 4, [[i, 0], [i, 10]])) })
+  full.setTool('asphalt')
+  assert.equal(click(full, [0, 50]), 'done')
+  assert.equal(full.getSnapshot().notice, `No more than ${LIMITS.roads} roads`)
+  full.paintTo([0, 80])
+  full.endDrag()
+  assert.deepEqual([full.getSnapshot().draft, full.getSnapshot().drawing, full.getSnapshot().map.roads.length], [[], false, LIMITS.roads])
+})
+
+test('a road drawn by hand: the release ends it as Enter does, as one undo step', () => {
+  const editor = createEditor()
+  const start = editor.getSnapshot().map
+  editor.setTool('asphalt')
+  drag(editor, [[0, 0], [20, 0], [20, 20]])
+  const state = editor.getSnapshot()
+  assert.deepEqual([state.drawing, state.draft, state.map === start], [true, [[0, 0], [20, 0], [20, 20]], true])
+  editor.endDrag()
+  const after = editor.getSnapshot()
+  assert.deepEqual(after.map.roads.map(({ surface, width, points }) => [surface, width, points]), [['asphalt', WIDTHS.asphalt, [[0, 0], [20, 0], [20, 20]]]])
+  assert.deepEqual([after.draft, after.drawing, after.tool, after.selection, after.notice], [[], false, 'asphalt', { road: after.map.roads[0].id }, ''])
+  editor.paintTo([50, 50])
+  assert.equal(editor.getSnapshot(), after)
+  editor.undo()
+  assert.equal(editor.getSnapshot().map, start)
+  assert.equal(editor.getSnapshot().canUndo, false)
+  editor.redo()
+  assert.equal(editor.getSnapshot().map, after.map)
+  // A drag is no click: a quick press at its press is a point of the next road
+  assert.equal(editor.press([0, 0], 1, time + 100), 'stroke')
+  assert.deepEqual(editor.getSnapshot().draft, [[0, 0]])
+})
+
+test('a press that does not move is a click', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  click(editor, [0, 0])
+  editor.endDrag()
+  assert.deepEqual([editor.getSnapshot().draft, roadPointsOf(editor)], [[[0, 0]], []])
+  drag(editor, [[20, 0], [20.5, 0.5]])
+  assert.equal(editor.getSnapshot().drawing, false)
+  editor.endDrag()
+  assert.deepEqual([editor.getSnapshot().draft, roadPointsOf(editor)], [[[0, 0], [20, 0]], []])
+  // Just out of the reach of a click and back, with no point kept: still a click
+  drag(editor, [[40, 0], [41.2, 0]])
+  assert.equal(editor.getSnapshot().drawing, true)
+  editor.paintTo([40.5, 0])
+  assert.equal(editor.getSnapshot().drawing, false)
+  editor.endDrag()
+  assert.deepEqual([editor.getSnapshot().draft, roadPointsOf(editor)], [[[0, 0], [20, 0], [40, 0]], []])
+})
+
+test('two clicks, then a drag from another place: one road with all of it, one undo step', () => {
+  const editor = createEditor()
+  const start = editor.getSnapshot().map
+  editor.setTool('dirt')
+  for (const at of [[0, 0], [30, 0]] as Point[]) {
+    click(editor, at)
+    editor.endDrag()
+  }
+  drag(editor, [[50, 10], [80, 10], [80, 40]])
+  editor.endDrag()
+  assert.deepEqual(roadPointsOf(editor), [[[0, 0], [30, 0], [50, 10], [80, 10], [80, 40]]])
+  editor.undo()
+  assert.equal(editor.getSnapshot().map, start)
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('extend at both ends by hand, from the (+) or with a press: the height of the end stays, one undo step', () => {
+  const cases: ['start' | 'end', Point, boolean, RoadPoint[]][] = [
+    ['end', [42, 0], true, [...hill.points, [60, 0, 2], [60, 30, 2]]],
+    ['end', [42, 0], false, [...hill.points, [42, 0, 2], [60, 0, 2], [60, 30, 2]]],
+    ['start', [-2, 0], true, [[-20, 30], [-20, 0], ...hill.points]],
+    ['start', [-2, 0], false, [[-20, 30], [-20, 0], [-2, 0], ...hill.points]],
+  ]
+  for (const [end, plus, onPlus, expected] of cases) {
+    const { editor, start } = extendable()
+    editor.extend(end, onPlus ? { at: plus, tolerance: 1, time: (time += 1000) } : undefined)
+    if (!onPlus) click(editor, plus)
+    const x = end === 'end' ? 60 : -20
+    editor.paintTo([x, 0])
+    editor.paintTo([x, 30])
+    assert.deepEqual([editor.getSnapshot().drawing, editor.getSnapshot().map === start], [true, true])
+    editor.endDrag()
+    const after = editor.getSnapshot()
+    assert.deepEqual(after.map.roads[1].points, expected, `${end} ${onPlus}`)
+    assert.deepEqual([after.tool, after.extending, after.selection, after.draft, after.drawing], ['select', undefined, { road: 'a' }, [], false])
+    editor.undo()
+    assert.equal(editor.getSnapshot().map, start)
+    assert.equal(editor.getSnapshot().canUndo, false)
+  }
+})
+
+test('the map with the road being drawn holds the road that the release makes; the saved map has nothing yet', () => {
+  const editor = createEditor()
+  const start = editor.getSnapshot().map
+  editor.setTool('dirt')
+  click(editor, [0, 0])
+  // One point is no road
+  assert.equal(mapWithDraft(editor.getSnapshot()), start)
+  editor.endDrag()
+  drag(editor, [[20, 0], [20, 20]])
+  const shown = mapWithDraft(editor.getSnapshot())
+  assert.deepEqual([editor.getSnapshot().map === start, start.roads], [true, []])
+  editor.endDrag()
+  const [road] = roads(editor)
+  assert.deepEqual(shown.roads, [{ ...road, id: shown.roads[0].id }])
+
+  // A road that gets longer is shown as one road, under its own id
+  const { editor: other, start: before } = extendable()
+  other.extend('start', { at: [-2, 0], tolerance: 1, time: (time += 1000) })
+  other.paintTo([-20, 0])
+  other.paintTo([-20, 30])
+  const longer = mapWithDraft(other.getSnapshot())
+  assert.equal(other.getSnapshot().map, before)
+  other.endDrag()
+  assert.deepEqual(longer.roads, other.getSnapshot().map.roads)
+  assert.equal(longer.roads[0], before.roads[0])
+})
+
+test('Escape during a drag: the draft is as before the press, and the drag does nothing more', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  for (const at of [[0, 0], [30, 0]] as Point[]) {
+    click(editor, at)
+    editor.endDrag()
+  }
+  const before = editor.getSnapshot()
+  drag(editor, [[50, 0], [50, 30]])
+  editor.escape()
+  const after = editor.getSnapshot()
+  assert.deepEqual([after.draft, after.drawing, after.tool, after.map === before.map], [before.draft, false, 'asphalt', true])
+  editor.paintTo([80, 80])
+  editor.endDrag()
+  assert.equal(editor.getSnapshot(), after)
+  // The next press near the last one is not a double click
+  assert.equal(editor.press([50, 0], 1, time + 100), 'stroke')
+
+  // From the (+): the extend stays, with its end point only
+  const { editor: other, start } = extendable()
+  other.extend('end', { at: [42, 0], tolerance: 1, time: (time += 1000) })
+  other.paintTo([60, 0])
+  other.escape()
+  other.paintTo([80, 0])
+  other.endDrag()
+  assert.deepEqual([other.getSnapshot().draft, other.getSnapshot().extending, other.getSnapshot().map === start], [[[40, 0, 2]], { road: 'a', end: 'end' }, true])
+})
+
+test('a lost pointer takes away what the drag has drawn, and nothing else', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  click(editor, [0, 0])
+  editor.dropHand()
+  editor.endDrag()
+  assert.deepEqual(editor.getSnapshot().draft, [[0, 0]])
+  drag(editor, [[30, 0], [30, 30]])
+  editor.dropHand()
+  const after = editor.getSnapshot()
+  assert.deepEqual([after.draft, after.drawing, after.map.roads], [[[0, 0]], false, []])
+  editor.paintTo([60, 60])
+  editor.endDrag()
+  assert.equal(editor.getSnapshot(), after)
+})
+
+test('Enter, a tool change and undo end a drag once, and it does nothing more', () => {
+  const ends: [string, (editor: Editor) => void, number][] = [
+    ['Enter', (editor) => editor.finish(), 1],
+    ['another road tool', (editor) => editor.setTool('dirt'), 1],
+    ['Select', (editor) => editor.setTool('select'), 1],
+    ['undo', (editor) => editor.undo(), 0],
+  ]
+  for (const [name, end, count] of ends) {
+    const editor = createEditor()
+    editor.setTool('asphalt')
+    drag(editor, [[0, 0], [30, 0]])
+    end(editor)
+    const after = editor.getSnapshot()
+    editor.paintTo([60, 30])
+    editor.endDrag()
+    assert.equal(editor.getSnapshot(), after, name)
+    assert.deepEqual([after.map.roads.length, after.draft, after.drawing], [count, [], false], name)
+    // Made once: one step there and back
+    if (count) editor.undo()
+    else editor.redo()
+    assert.equal(roads(editor).length, 1 - count, name)
+  }
+})
+
+test('Backspace during a drag does nothing: the last point is under the mouse', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  drag(editor, [[0, 0], [30, 0]])
+  const state = editor.getSnapshot()
+  editor.remove()
+  assert.equal(editor.getSnapshot(), state)
+  editor.endDrag()
+  assert.deepEqual(roadPointsOf(editor), [[[0, 0], [30, 0]]])
+})
+
+test('a drag past the limit of points: the road has the points up to there, and the message stays', () => {
+  // A saw line keeps a point at each turn
+  const saw = Array.from({ length: LIMITS.roadPoints + 20 }, (_, i): Point => [i * 3 - 800, i % 2 ? 20 : 0])
+  const notice = `No more than ${LIMITS.roadPoints} points in one road`
+  for (const end of ['endDrag', 'finish'] as const) {
+    const editor = createEditor()
+    editor.setTool('asphalt')
+    drag(editor, saw)
+    assert.deepEqual([editor.getSnapshot().draft.length, editor.getSnapshot().notice], [LIMITS.roadPoints, notice])
+    editor[end]()
+    const after = editor.getSnapshot()
+    assert.deepEqual([roadPointsOf(editor), after.draft, after.notice], [[saw.slice(0, LIMITS.roadPoints)], [], notice], end)
+  }
+})
+
+test('a drag past the limit of all points: the road has the points up to there, and the message stays', () => {
+  // 20 points are free
+  const editor = createEditor({ ...emptyMap(), roads: Array.from({ length: 10 }, (_, r) => asphalt(`r${r}`, 4, Array.from({ length: r < 9 ? LIMITS.roadPoints : LIMITS.roadPoints - 20 }, (_, i): RoadPoint => [i - 250, -100 - r * 20]))) })
+  const saw = Array.from({ length: 40 }, (_, i): Point => [i * 3, i % 2 ? 520 : 500])
+  const notice = `No more than ${LIMITS.allPoints} points in the map`
+  editor.setTool('asphalt')
+  drag(editor, saw)
+  assert.deepEqual([editor.getSnapshot().draft, editor.getSnapshot().notice], [saw.slice(0, 20), notice])
+  editor.endDrag()
+  assert.deepEqual([roadPointsOf(editor).at(-1), editor.getSnapshot().draft, editor.getSnapshot().notice], [saw.slice(0, 20), [], notice])
+})
+
+/** An editor whose map leaves `left` metres of the length of all roads. */
+const withRoom = (left: number) =>
+  createEditor({ ...emptyMap(), roads: Array.from({ length: 13 }, (_, i) => asphalt(`r${i}`, 4, [[-2000, -100 - i * 20], [i < 12 ? 2000 : -left, -100 - i * 20]])) })
+const TOO_LONG = `Roads can be ${LIMITS.length} m long together`
+
+test('a drag past the limit of length: the road ends at the last place still allowed, and the message stays', () => {
+  const editor = withRoom(990)
+  const start = editor.getSnapshot().map
+  editor.setTool('asphalt')
+  drag(editor, Array.from({ length: 151 }, (_, i): Point => [i * 10, 500]))
+  assert.deepEqual([editor.getSnapshot().draft, editor.getSnapshot().notice], [[[0, 500], [990, 500]], TOO_LONG])
+  editor.endDrag()
+  const after = editor.getSnapshot()
+  assert.deepEqual([roadPointsOf(editor).at(-1), after.draft, after.notice], [[[0, 500], [990, 500]], [], TOO_LONG])
+  editor.undo()
+  assert.equal(editor.getSnapshot().map, start)
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('a first move past the limit of length: the pressed point stays, as after a click', () => {
+  const editor = withRoom(5)
+  editor.setTool('asphalt')
+  drag(editor, [[0, 500], [40, 500]])
+  editor.endDrag()
+  assert.deepEqual([editor.getSnapshot().draft, editor.getSnapshot().notice], [[[0, 500]], TOO_LONG])
+})
+
+test('at the limit of length the shown road stays as it is, on a bend and on a curve too', () => {
+  const bend = Array.from({ length: 111 }, (_, i): Point => (i <= 50 ? [i * 10, 500] : [500, i * 10]))
+  // On a curve, the point that a move keeps is far behind the mouse
+  const curve = Array.from({ length: 95 }, (_, i): Point => [300 * Math.sin(i / 30), 800 - 300 * Math.cos(i / 30)])
+  for (const [name, path] of Object.entries({ bend, curve })) {
+    for (let left = 5; left < 900; left += 7) {
+      const editor = withRoom(left)
+      editor.setTool('asphalt')
+      click(editor, path[0])
+      let shown = editor.getSnapshot().draft
+      for (const at of path.slice(1)) {
+        shown = editor.getSnapshot().draft
+        editor.paintTo(at)
+        if (editor.getSnapshot().notice) break
+      }
+      assert.deepEqual([editor.getSnapshot().draft, editor.getSnapshot().notice], [shown, TOO_LONG], `${name}, ${left} m`)
+    }
+  }
+})
+
+test('a drag out of the map runs along its border, with no point outside', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  drag(editor, [[1900, 0], [2500, 0], [2500, 500], [2500, 3000], [-3000, 3000]])
+  editor.endDrag()
+  // With a point 21 m before and after each corner that has a long part beside it
+  assert.deepEqual(roadPointsOf(editor), [[[1900, 0], [1979, 0], [2000, 0], [2000, 21], [2000, 1979], [2000, 2000], [1979, 2000], [-2000, 2000]]])
+})
+
+test('a drag back to its start, or with equal places: no two equal points next to each other', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  drag(editor, [[0, 0], [30, 0], [30, 0], [0, 0], [0, 0]])
+  editor.endDrag()
+  assert.deepEqual(roadPointsOf(editor), [[[0, 0], [30, 0], [0, 0]]])
+  // From the last point of the draft: the press adds none, and the line starts at that point
+  click(editor, [100, 0])
+  editor.endDrag()
+  drag(editor, [[100.5, 0], [100, 0], [130, 0]])
+  editor.endDrag()
+  assert.deepEqual(roadPointsOf(editor)[1], [[100, 0], [130, 0]])
 })

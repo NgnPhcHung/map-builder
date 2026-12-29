@@ -9,6 +9,7 @@ import type { Bridge } from './bridges.ts'
 import { gridStep } from './camera.ts'
 import { distanceToRoad, lineOf } from './curve.ts'
 import type { Box, Point } from './curve.ts'
+import { hasHeights } from './heights.ts'
 import { SEEDS } from './items.ts'
 import type { Found } from './items.ts'
 import { LIMITS } from './map-file.ts'
@@ -328,6 +329,8 @@ function createRoads(scene: Scene) {
 
   /** Without shadows a bridge looks like a flat crossing: a line on both edges where the road is above the ground, dark where it is level and light where it climbs. */
   const edgesFor = (road: Road, bridges: readonly Bridge[]) => {
+    // Most roads are flat. A road drawn by hand is made again on each move, and its edges would cost a quarter of that
+    if (!hasHeights(road.points) && !bridges.some((bridge) => bridge.road === road.id)) return
     const level = linear(EDGE_LEVEL), slope = linear(EDGE_SLOPE)
     const places: number[] = [], colours: number[] = []
     for (const line of edgesOf(road, bridges, EDGE_LIFT)) {

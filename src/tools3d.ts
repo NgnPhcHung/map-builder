@@ -4,7 +4,7 @@ import type { OrthographicCamera } from 'three'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Bridge } from './bridges.ts'
 import type { Point } from './curve.ts'
-import { isPlaceTool } from './editor.ts'
+import { isPlaceTool, isRoadTool } from './editor.ts'
 import type { Editor } from './editor.ts'
 import { turnTo } from './handles.ts'
 import { heightOf } from './heights.ts'
@@ -114,6 +114,18 @@ export function createTools({ canvas, camera, orbit, editor, picture, marks, see
     if (to) editor.dragTurn(turnTo(center, to, shift))
   })
 
+  /** A stroke of paint goes to the mouse. */
+  const paint = (toX: number, toY: number) => {
+    const to = ground(toX, toY)
+    if (to) editor.paintTo(to)
+  }
+  /** The place under the mouse, also off the map: a road drawn by hand runs along the border there. */
+  const anywhere = (x: number, y: number): Point => {
+    const { x: atX, z: atZ } = rayAt(x, y).ray.origin
+    return [atX, atZ]
+  }
+  const draw = (toX: number, toY: number) => editor.paintTo(anywhere(toX, toY))
+
   // -- The press. Nothing as its answer: the camera gets it --
 
   /** Shift + drag in Select: a box on the picture. Without a drag it is the click that it would be without Shift. */
@@ -143,9 +155,9 @@ export function createTools({ canvas, camera, orbit, editor, picture, marks, see
     if (typeof mark === 'object' && 'handle' in mark) {
       const { handle } = mark
       if (handle.kind !== 'turn') {
-        const at = ground(x, y)
-        editor.extend(handle.kind, at && { at, time: timeStamp })
-        return { id }
+        // The (+) of a road that ends at the border can be off the map
+        editor.extend(handle.kind, { at: anywhere(x, y), tolerance: reach(), time: timeStamp })
+        return { id, move: afterSlop(x, y, draw) }
       }
       const { x: atX, z: atZ } = handle.found.value
       return { id, turn: true, move: spin(x, y, [atX, atZ]) }
@@ -201,13 +213,8 @@ export function createTools({ canvas, camera, orbit, editor, picture, marks, see
     const click = target(x, y)
     if (!click) return
     if (editor.press(click.where, click.tolerance, timeStamp, altKey, click.seen, click.bridges) !== 'stroke') return { id }
-    return {
-      id,
-      move: (toX, toY) => {
-        const to = ground(toX, toY)
-        if (to) editor.paintTo(to)
-      },
-    }
+    // A road follows only after a drag: before that the press is a click
+    return { id, move: isRoadTool(editor.getSnapshot().tool) ? afterSlop(x, y, draw) : paint }
   }
 
   // -- The screenshot, which lies on the ground --
@@ -295,7 +302,11 @@ export function createTools({ canvas, camera, orbit, editor, picture, marks, see
     editor.endDrag()
   }
   const onEnd = (event: PointerEvent) => {
-    if (press?.id === event.pointerId) release(event.type === 'pointerup' ? local(event) : undefined)
+    if (press?.id === event.pointerId) {
+      // A lost pointer is no release: a road drawn by hand goes, as with Escape
+      if (event.type !== 'pointerup') editor.dropHand()
+      release(event.type === 'pointerup' ? local(event) : undefined)
+    }
     // lostpointercapture comes after pointerup, when the dot is already gone
     if (dot?.id === event.pointerId) {
       // The tool can be another one by now, by a key

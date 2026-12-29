@@ -87,12 +87,12 @@ export function errorLines(map: MapFile, errors: ReadonlySet<string>, bridges: r
 }
 
 /** The circle of the brush or of Grass around the mouse, or the road that is drawn. */
-export function mouseLines({ tool, painting, grassPainting, draft, extending, map }: EditorState, mouse: Point | undefined): Line3[] {
+export function mouseLines({ tool, painting, grassPainting, draft, drawing, extending, map }: EditorState, mouse: Point | undefined): Line3[] {
   if (isPaintTool(tool)) return mouse ? [circle(mouse, (tool === 'grass' ? grassPainting : painting).radius)] : []
   if (!isRoadTool(tool)) return []
   const end = draft.at(-1)
-  // Just after a click the mouse is on the last point
-  const points = end && mouse && (mouse[0] !== end[0] || mouse[1] !== end[1]) ? [...draft, mouse] : [...draft]
+  // Just after a click the mouse is on the last point, and a road drawn by hand ends at the mouse already
+  const points = !drawing && end && mouse && (mouse[0] !== end[0] || mouse[1] !== end[1]) ? [...draft, mouse] : [...draft]
   if (points.length < 2) return []
   // A road that gets longer is shown whole, with its new curve
   const road = map.roads.find(({ id }) => id === extending?.road)
