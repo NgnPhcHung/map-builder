@@ -5,12 +5,13 @@ import { Box3, Mesh, Vector3 } from 'three'
 import type { BufferGeometry } from 'three'
 import { ASSETS, GRASS, GRASS_SIZE, HOLES, WALL_KINDS, WALL_STEPS } from '../src/assets.ts'
 import { HOUSE } from '../src/map-file.ts'
-import { loadModels } from '../src/models.ts'
+import { loadModels, loadPlates } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
 import { piecesOf } from '../src/walls.ts'
 
 const read = async (file: ModelFile) => new Uint8Array(await readFile(new URL('../public/models/' + file, import.meta.url))).buffer
-const { shapes, plates, plants, home } = await loadModels(read)
+const { shapes, plants, home } = await loadModels(read)
+const plates = await loadPlates(read)
 
 test('every name that a map can use is in the models', () => {
   for (const name of ASSETS.keys()) assert.ok(shapes.has(name) || plants.has(name), name)
@@ -20,7 +21,8 @@ test('every name that a map can use is in the models', () => {
 })
 
 test('all shapes have the same attributes, no hulls', () => {
-  for (const [map, names] of [[shapes, ['color', 'position']], [plates, ['_sway', 'color', 'position']]] as const) {
+  for (const map of [shapes, plates]) {
+    const names = ['color', 'position']
     for (const [name, geometry] of map) {
       assert.ok(!name.includes('_Hull_'), name)
       assert.ok(geometry.index, name)
@@ -70,7 +72,14 @@ test('every mesh of the house has normals', () => {
   assert.ok(meshes > 0)
 })
 
+test('the map needs no model of the grass blades: it is only for the pictures of the tray', async () => {
+  const asked: ModelFile[] = []
+  await loadModels((file) => (asked.push(file), read(file)))
+  assert.ok(asked.includes('nature.glb') && !asked.includes('grass.glb'), `${asked}`)
+})
+
 test('a missing or broken file is named', async () => {
   await assert.rejects(loadModels((file) => (file === 'wall.glb' ? Promise.reject(new Error('gone')) : read(file))), /wall\.glb/)
   await assert.rejects(loadModels(async (file) => (file === 'house.glb' ? new TextEncoder().encode('<!doctype html>').buffer : read(file))), /house\.glb/)
+  await assert.rejects(loadPlates(() => Promise.reject(new Error('gone'))), /grass\.glb/)
 })

@@ -94,7 +94,7 @@ test('errors have the same shapes; an id of no thing has none', () => {
   })
   for (const id of ['h', 'g', 'w']) assert.deepEqual(errorLines(map, new Set([id]), []), selectedLines(map, { item: id }, []))
   assert.deepEqual(errorLines(map, new Set(['a']), []), selectedLines(map, { road: 'a' }, []))
-  // Both things with one id are marked, as on the flat map
+  // Both things with one id are marked
   const two = errorLines(map, new Set(['o']), [])
   assert.equal(two.length, 2)
   isCircle(two[0], [10, 20], 0.925, 0.05)

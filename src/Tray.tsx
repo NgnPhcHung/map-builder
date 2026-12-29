@@ -179,8 +179,8 @@ function holes(editor: Editor, { tool, holeKind, randomOn }: EditorState): Conte
 
 const CONTENT: Partial<Record<Tab, (editor: Editor, state: EditorState) => Content>> = { roads, nature, walls, grass, holes }
 
-/** The tools at the bottom: tabs, and under them the cards and fields of the open one. `children`: the fields of the screenshot, none in 3D. */
-export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray: TrayState; setTray: (next: TrayState) => void; children?: ReactNode }) {
+/** The tools at the bottom: tabs, and under them the cards and fields of the open one. `children`: the fields of the screenshot. */
+export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray: TrayState; setTray: (next: TrayState) => void; children: ReactNode }) {
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
   const { tool, randomOn } = state
   const last = useRef<Partial<Record<Tab, Tool>>>({})
@@ -197,8 +197,7 @@ export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray
 
   // The real distance of the scale is typed in the drawer, so it cannot be hidden with that tool
   const folded = tray.folded && tool !== 'scale'
-  const flat = Boolean(children)
-  const open = openTab(tool, tray.screenshot && flat)
+  const open = openTab(tool, tray.screenshot)
   const choose = (tab: Tab) => {
     // The open tab only opens a folded tray: a drawing or a scale that is going on stays
     if (tab !== open) editor.setTool(toolOfTab(tab, last.current))
@@ -212,7 +211,7 @@ export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray
   return (
     <section ref={section} className='tray' aria-label='Tools' onMouseDown={keepFocus}>
       <div className='tabs'>
-        {TABS.filter(([tab]) => flat || tab !== 'screenshot').map(([tab, label]) => (
+        {TABS.map(([tab, label]) => (
           <button key={tab} ref={tab === 'select' ? selectTab : undefined} type='button' aria-pressed={open === tab} onClick={() => choose(tab)}>{label}</button>
         ))}
         {isCardTool(tool) && <button type='button' className='done' onClick={() => editor.setTool('select')}>Done</button>}

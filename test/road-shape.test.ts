@@ -6,7 +6,7 @@ import { lineOf } from '../src/curve.ts'
 import type { RoadPoint } from '../src/curve.ts'
 import { heightAt } from '../src/heights.ts'
 import type { Road } from '../src/map-file.ts'
-import { lengthOf, nearestOn, pointAt, rampHeight, riderAt, roadMesh, roadOfHole, roadToRide, topAt } from '../src/road-shape.ts'
+import { lengthOf, nearestOn, pointAt, rampHeight, roadMesh, roadOfHole, topAt } from '../src/road-shape.ts'
 import type { RoadMesh } from '../src/road-shape.ts'
 
 const bridged: { heightTolerance: number; cases: { name: string; roads: Road[]; bridges: Bridge[]; heights: { at: number; height: number }[] }[] } =
@@ -168,14 +168,12 @@ test('the triangles face out', () => {
   faces(({ x }) => close(x, deck.to), ({ x }) => -x)
 })
 
-test('a road of one point or two equal points has no triangles and no ride', () => {
+test('a road of one point or two equal points has no triangles', () => {
   const empty = { position: [], color: [], flat: [], raised: [] }
   for (const points of [[], [[5, 5]], [[5, 5], [5, 5]]] satisfies RoadPoint[][]) {
     const dot = road('d', points)
     assert.equal(lengthOf(dot), 0)
     assert.deepEqual(roadMesh(dot, [], colours), empty)
-    assert.equal(roadToRide([dot]), undefined)
-    assert.equal(roadToRide([dot], 'd'), undefined)
     assert.doesNotThrow(() => pointAt(dot, 3))
     assert.equal(nearestOn([5, 8], lineOf(points), 10), undefined)
   }
@@ -209,29 +207,6 @@ test('a hole lies on the highest road that it is fully on', () => {
   const dot = road('d', [[5, 0, 3], [5, 0, 3]])
   assert.equal(roadOfHole({ ...hole, x: 5 }, [straight, dot], [])?.id, 'a')
   assert.equal(roadOfHole({ ...hole, x: 5 }, [dot], []), undefined)
-})
-
-test('the ride takes the selected road, otherwise the road at the garage', () => {
-  const far = road('far', [[-50, -100], [50, -100]])
-  const garage = road('garage', [[-50, 0], [50, 0]])
-  const dot = road('dot', [[8, 8]])
-  const roads = [far, garage, dot]
-  assert.equal(roadToRide(roads), garage)
-  assert.equal(roadToRide(roads, 'far'), far)
-  assert.equal(roadToRide(roads, 'dot'), garage)
-  assert.equal(roadToRide(roads, 'a tree'), garage)
-  assert.equal(roadToRide([]), undefined)
-})
-
-test('the rider sits on the right, 1.5 m above the road', () => {
-  const rider = riderAt(straight, [], 10)
-  near(rider.eye, [10, 1.5, 2.65])
-  near(rider.look, [20, 1.5, 2.65])
-  near(riderAt(road('back', [[60, 0], [0, 0]]), [], 10).eye, [50, 1.5, -2.65])
-  near(riderAt(over, [deck], 145).eye, [145, 6.2 + 1.5, 2.65])
-  const end = riderAt(straight, [], 60)
-  near(end.eye, [60, 1.5, 2.65])
-  near(end.look, [70, 1.5, 2.65])
 })
 
 test('nearestOn gives nothing past an end of the road', () => {

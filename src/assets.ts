@@ -1,3 +1,9 @@
+import type { Road } from './map-file.ts'
+
+// The colours of the map. The cards of the tray show the same ones
+export const ROAD_COLOURS: Record<Road['surface'], string> = { asphalt: '#55585e', dirt: '#7d5140', sand: '#89765a', wet: '#5a4636' }
+export const GATE_COLOUR = '#d9822b'
+
 export type Asset = { group: 'rock' | 'small' | 'tree' | 'bush'; solid: boolean; minScale: number; maxScale: number; radius: number; crown?: number } // radius: on the ground; crown: trees only; both metres at scale 1
 
 export const ASSETS: ReadonlyMap<string, Asset> = new Map<string, Asset>([

@@ -1,4 +1,4 @@
-// Reads the model files into one simple form, for the 3D view and for the tests in Node
+// Reads the model files into one simple form, for the map, the pictures of the tray and the tests in Node
 import { BufferAttribute, BufferGeometry, Group, Mesh, MeshStandardMaterial } from 'three'
 import type { Object3D } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -9,10 +9,13 @@ export const MODEL_FILES = ['nature.glb', 'grass.glb', 'wall.glb', 'road.glb', '
 export type ModelFile = (typeof MODEL_FILES)[number]
 
 /** shapes: nature, wall and road by mesh name, only position, color (both Float32, 3 numbers) and index.
- *  plates: grass.glb by mesh name, the same and `_sway`. home: garage and house, already at their place in the world. */
-export type Models = { shapes: Map<string, BufferGeometry>; plates: Map<string, BufferGeometry>; kit: Object3D; plants: ReadonlySet<string>; home: Group }
+ *  home: garage and house, already at their place in the world. */
+export type Models = { shapes: Map<string, BufferGeometry>; kit: Object3D; plants: ReadonlySet<string>; home: Group }
 
-export async function loadModels(read: (file: ModelFile) => Promise<ArrayBuffer>): Promise<Models> {
+type Read = (file: ModelFile) => Promise<ArrayBuffer>
+
+/** Each use of a file is inside the try, so that a missing attribute names the file too. */
+function loaderOf(read: Read) {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
   const load = async <T>(file: ModelFile, use: (scene: Group) => T): Promise<T> => {
     try {
@@ -21,12 +24,18 @@ export async function loadModels(read: (file: ModelFile) => Promise<ArrayBuffer>
       throw new Error(`The model file ${file} is missing or broken`, { cause })
     }
   }
-  const scene = (file: ModelFile) => load(file, (scene) => scene)
-  // Inside load, so that a missing attribute names the file too
   const shapes = (file: ModelFile, names: string[]) => load(file, (scene) => shapesOf(scene, names))
-  const [nature, plates, wall, road, { kit, plants }, house, garage] = await Promise.all([
+  return { load, shapes }
+}
+
+/** The grass blades: grass.glb by mesh name, as `shapes`. Only for the pictures of the tray: the map shows flat colours. */
+export const loadPlates = (read: Read) => loaderOf(read).shapes('grass.glb', ['position', 'color'])
+
+export async function loadModels(read: Read): Promise<Models> {
+  const { load, shapes } = loaderOf(read)
+  const scene = (file: ModelFile) => load(file, (scene) => scene)
+  const [nature, wall, road, { kit, plants }, house, garage] = await Promise.all([
     shapes('nature.glb', ['position', 'color']),
-    shapes('grass.glb', ['position', 'color', '_sway']),
     shapes('wall.glb', ['position', 'color']),
     shapes('road.glb', ['position', 'color']),
     load('kit.glb', (kit) => ({ kit, plants: new Set(recipeNames(kit)) })),
@@ -46,7 +55,7 @@ export async function loadModels(read: (file: ModelFile) => Promise<ArrayBuffer>
     if (object.material instanceof MeshStandardMaterial) object.material.flatShading = false
   })
 
-  return { shapes: new Map([...nature, ...wall, ...road]), plates, kit, plants, home }
+  return { shapes: new Map([...nature, ...wall, ...road]), kit, plants, home }
 }
 
 /** The meshes by name, without the collision shapes, each attribute as 3 floats. */

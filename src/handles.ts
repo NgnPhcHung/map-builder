@@ -1,15 +1,14 @@
-// Where the round handle of the turn and the (+) at the two ends of a road are, for the flat map and the 3D view.
+// Where the round handle of the turn and the (+) at the two ends of a road are.
 import { HOLES } from './assets.ts'
 import type { Bridge } from './bridges.ts'
 import { endsOf, lineOf } from './curve.ts'
-import type { Point, RoadPoint } from './curve.ts'
+import type { Point } from './curve.ts'
 import type { EditorState } from './editor.ts'
 import { findItem } from './items.ts'
 import type { Found } from './items.ts'
 import type { MapFile, Road } from './map-file.ts'
 import { radiusOf, ringOf } from './mark-lines.ts'
 import { lengthOf, metresOfHole, roadOfHole, topAt } from './road-shape.ts'
-import { HIT } from './view.ts'
 import { areaOf } from './walls.ts'
 
 const TURN_OUT = 24 // pixels outside the mark of the thing
@@ -18,7 +17,7 @@ const LEAST = 10 // pixels, the smallest mark
 export const GRIP = 9 // pixels, the radius of a handle
 const STEP = Math.PI / 12 // of a turn with Shift
 
-/** `level`: its height above the ground, for the 3D view. */
+/** `level`: its height above the ground. */
 export type Handle = { at: Point; level: number } & ({ kind: 'turn'; found: Found } | { kind: 'start' | 'end' })
 
 /** How far the mark of the thing goes from its x, z in this direction, in metres. */
@@ -55,30 +54,22 @@ function footOf(found: Found, { roads }: MapFile, bridges: readonly Bridge[]): n
   return road ? topAt(road, bridges, metresOfHole(found.value, road)(found.value.x, found.value.z)) : 0
 }
 
-/** The handles of the one selected thing or road. None with another tool, and none while a road is drawn. `pixelAt` is the size of one pixel in metres at a place. */
-export function handlesOf({ map, selection, tool, draft }: EditorState, bridges: readonly Bridge[], pixelAt: (at: Point, level: number) => number): Handle[] {
+/** The handles of the one selected thing or road. None with another tool, and none while a road is drawn. `pixel` is the size of one pixel in metres. */
+export function handlesOf({ map, selection, tool, draft }: EditorState, bridges: readonly Bridge[], pixel: number): Handle[] {
   if (tool !== 'select' || draft.length || !selection) return []
   if (selection.road === undefined) {
     const found = findItem(map, selection.item)
     if (!found) return []
     const level = footOf(found, map, bridges)
-    return [{ kind: 'turn', found, level, at: turnHandle(found, pixelAt([found.value.x, found.value.z], level)) }]
+    return [{ kind: 'turn', found, level, at: turnHandle(found, pixel) }]
   }
   const road = map.roads.find(({ id }) => id === selection.road)
   if (!road || road.points.length < 2) return []
   const metres = [0, lengthOf(road)]
   return endsOf(lineOf(road.points)).map((end, i): Handle => {
     const level = topAt(road, bridges, metres[i])
-    return { kind: i ? 'end' : 'start', level, at: beyond(end, pixelAt(end.at, level)) }
+    return { kind: i ? 'end' : 'start', level, at: beyond(end, pixel) }
   })
-}
-
-/** The handle under the mouse in the flat map. A point of the selected road comes before it. */
-export function handleAt(state: EditorState, bridges: readonly Bridge[], at: Point, pixel: number): Handle | undefined {
-  const near = ([x, z]: RoadPoint, reach: number) => Math.hypot(x - at[0], z - at[1]) <= reach * pixel
-  const road = state.map.roads.find(({ id }) => id === state.selection?.road)
-  if (road?.points.some((point) => near(point, HIT))) return
-  return handlesOf(state, bridges, () => pixel).find((handle) => near(handle.at, GRIP))
 }
 
 /** The turn that points from the thing at `center` to the mouse; with `steps`, in steps of 15 degrees. */

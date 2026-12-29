@@ -1,4 +1,4 @@
-// The lines of the marks in the 3D view: the selected thing, the things with errors, and the mouse.
+// The lines of the marks on the map: the selected thing, the things with errors, and the mouse.
 import { ASSETS, HOLES } from './assets.ts'
 import type { Bridge } from './bridges.ts'
 import { lineOf } from './curve.ts'
@@ -32,7 +32,7 @@ const circle = ([x, z]: Point, radius: number, heightAt: (x: number, z: number) 
     return [px, heightAt(px, pz) + LIFT, pz]
   })
 
-// The radius of the marks of the flat map
+// The radius of a mark: never too small to see, never wider than the widest road
 export const radiusOf = (metres: number) => Math.max(Math.min(metres, LIMITS.width), SMALLEST)
 
 const objectLine = ({ x, z, asset, scale }: MapObject) => circle([x, z], radiusOf((ASSETS.get(asset)?.radius ?? 0) * scale))

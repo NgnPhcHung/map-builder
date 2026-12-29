@@ -1,15 +1,17 @@
-// Development only, for pictures.html: draws the sheets of public/pictures and the tables of pictures.ts from the models
+// Development only, for pictures.html: draws the sheet of public/pictures and its table in pictures.ts from the models
 import { Box3, BoxGeometry, DirectionalLight, DoubleSide, Group, HemisphereLight, Mesh, MeshLambertMaterial, OrthographicCamera, Scene, Vector3, WebGLRenderer } from 'three'
 import type { BufferGeometry, Object3D } from 'three'
 import { ASSETS, GRASS_KINDS, GRASS_SIZE, HOLES, WALL_KINDS, WALL_STEPS, grassNames } from './assets.ts'
 import type { GrassKind } from './assets.ts'
-import { loadModels } from './models.ts'
-import { CARDS, TOP, cellAt } from './pictures.ts'
+import { loadModels, loadPlates } from './models.ts'
+import type { ModelFile } from './models.ts'
+import { CARDS, cellAt } from './pictures.ts'
 import { plant } from './plant.ts'
 
 type Thing = { name: string; object: Object3D; metres: number; camera: (object: Object3D) => OrthographicCamera }
 
-const models = await loadModels(async (file) => (await fetch(`models/${file}`)).arrayBuffer())
+const read = async (file: ModelFile) => (await fetch(`models/${file}`)).arrayBuffer()
+const [models, plates] = await Promise.all([loadModels(read), loadPlates(read)])
 
 // The look of scene.ts: the same material and the same two lights
 const look = new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide })
@@ -23,7 +25,7 @@ const mesh = (geometry: BufferGeometry | undefined, name: string) => {
 }
 const assetMesh = (name: string) => mesh(models.plants.has(name) ? plant(models.kit, name, { seed: 0 }) : models.shapes.get(name), name)
 
-/** A pothole has no road around it here: a piece of asphalt with the dark lid of the 3D view. */
+/** A pothole has no road around it here: a piece of asphalt with the dark lid of the map. */
 function hole(name: string): Object3D {
   const size = HOLES.get(name)
   if (!size) throw new Error(`no hole ${name}`)
@@ -46,7 +48,7 @@ function grass(kind: GrassKind): Object3D {
   const ground = new Mesh(new BoxGeometry(GRASS_SIZE, 0.02, GRASS_SIZE).translate(0, -0.02, 0), new MeshLambertMaterial({ color: '#668c3f' }))
   // The last plate: of a mixed field the first one is the border
   const name = grassNames(kind).at(-1) ?? ''
-  return new Group().add(ground, mesh(models.plates.get(name), name))
+  return new Group().add(ground, mesh(plates.get(name), name))
 }
 
 /** The corners of all triangles, where they are in the world. */
@@ -60,15 +62,6 @@ function pointsOf(object: Object3D): Vector3[] {
     for (let i = 0; i < position.count; i++) points.push(new Vector3().fromBufferAttribute(position, i).applyMatrix4(part.matrixWorld))
   })
   return points
-}
-
-/** Straight down, +X to the right and +Z down, `side` metres wide with the foot in the middle. */
-function fromAbove(side: number) {
-  const camera = new OrthographicCamera(-side / 2, side / 2, side / 2, -side / 2, 0.1, 200)
-  camera.position.set(0, 100, 0)
-  camera.up.set(0, 0, -1)
-  camera.lookAt(0, 0, 0)
-  return camera
 }
 
 /** From +Z and 30 degrees above, the thing filling the square. */
@@ -87,14 +80,6 @@ function fromFront(object: Object3D) {
   camera.updateProjectionMatrix()
   return camera
 }
-
-const tops: Thing[] = [...ASSETS].map(([name, { crown, radius }]) => {
-  const object = assetMesh(name)
-  const reach = Math.max(...pointsOf(object).map(({ x, z }) => Math.max(Math.abs(x), Math.abs(z))))
-  // A margin, so that a picture never touches the next one. Some crowns are wider than their model: the square holds those too
-  const metres = Math.ceil(100 * Math.max(2.12 * reach, 2 * (crown ?? radius) * 0.8)) / 100
-  return { name, object, metres, camera: () => fromAbove(metres) }
-})
 
 const card = (name: string, object: Object3D, metres: number): Thing => ({ name, object, metres: Math.round(metres * 100) / 100, camera: fromFront })
 const cards: Thing[] = [
@@ -127,25 +112,6 @@ function sheetOf(things: readonly Thing[], { cell, columns }: { cell: number; co
   return ctx
 }
 
-/** One circle for the leaves of each tree, from the alpha of its picture: in their middle, a little wider than a disc of their area. */
-function leavesOf(sheet: CanvasRenderingContext2D): string {
-  const { cell, columns } = TOP
-  const rows = tops.flatMap(({ name, metres }, i) => {
-    if (!ASSETS.get(name)?.crown) return []
-    const { data } = sheet.getImageData(...cellAt(i, cell, columns), cell, cell)
-    let count = 0, x = 0, z = 0
-    for (let at = 0; at < cell * cell; at++) {
-      if (data[4 * at + 3] <= 127) continue
-      count++
-      x += (at % cell) + 0.5
-      z += Math.floor(at / cell) + 0.5
-    }
-    const cm = (pixels: number) => Math.round((100 * pixels * metres) / cell) / 100
-    return [`  ${name}: { x: ${cm(x / count - cell / 2)}, z: ${cm(z / count - cell / 2)}, radius: ${cm(1.1 * Math.sqrt(count / Math.PI))} },`]
-  })
-  return `{\n${rows.join('\n')}\n}`
-}
-
 function show(file: string, sheet: CanvasRenderingContext2D, things: readonly Thing[]) {
   const url = sheet.canvas.toDataURL('image/webp', 0.9)
   const link = Object.assign(document.createElement('a'), { href: url, download: file.slice(file.lastIndexOf('/') + 1), textContent: `Save public/${file}` })
@@ -156,10 +122,8 @@ function show(file: string, sheet: CanvasRenderingContext2D, things: readonly Th
   return { url, table }
 }
 
-const topSheet = sheetOf(tops, TOP)
-const made = { top: show(TOP.file, topSheet, tops), cards: show(CARDS.file, sheetOf(cards, CARDS), cards), leaves: leavesOf(topSheet) }
-document.body.append(Object.assign(document.createElement('pre'), { textContent: made.leaves }))
-// For a script that writes the files
+const made = { cards: show(CARDS.file, sheetOf(cards, CARDS), cards) }
+// For a script that writes the file
 Object.assign(window, { made })
 const state = document.getElementById('state')
-if (state) state.textContent = 'Ready. Save both files into public/pictures and copy the three tables into src/pictures.ts.'
+if (state) state.textContent = 'Ready. Save the file into public/pictures and copy the table into src/pictures.ts.'

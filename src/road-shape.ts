@@ -1,11 +1,11 @@
-// The numbers of a road for the 3D view: its height with bridges, its band as triangles and the ride on it.
+// The numbers of a road: its height with bridges and its band as triangles.
 import { HOLES } from './assets.ts'
 import { ROUND } from './bridges.ts'
 import type { Bridge } from './bridges.ts'
 import { alongOf, alongSegment, distanceToBox, distanceToSegment, lineOf } from './curve.ts'
 import type { Point, RoadLine } from './curve.ts'
 import { heightAt } from './heights.ts'
-import { holeOnRoad, roadAtGarage } from './map-file.ts'
+import { holeOnRoad } from './map-file.ts'
 import type { Hole, Road } from './map-file.ts'
 
 // position and colour: 3 numbers for each corner. flat and raised: 3 corner numbers for each triangle, counter-clockwise seen from outside
@@ -22,8 +22,6 @@ const EDGE_NEAR = 0.23 // metres from the road edge to the near side of its line
 const EDGE_FAR = 0.37
 const MIDDLE = 0.075 // metres, half of the middle line
 const DASH = 3 // metres of paint, then as many without
-const EYE = 1.5 // metres above the road
-const AHEAD = 10 // metres, how far the rider looks
 
 const measures = new WeakMap<readonly Point[], number[]>()
 
@@ -209,24 +207,4 @@ export function metresOfHole(hole: Hole, road: Road): (x: number, z: number) => 
   const metresAt = (x: number, z: number, otherwise: number) => nearestOn([x, z], line, road.width)?.metres ?? otherwise
   const middle = metresAt(hole.x, hole.z, 0)
   return (x, z) => metresAt(x, z, middle)
-}
-
-/** The road to ride: the selected one, otherwise the one at the garage. Only roads longer than 0. */
-export function roadToRide(roads: readonly Road[], selected?: string): Road | undefined {
-  const long = roads.filter((road) => lengthOf(road) > 0)
-  return long.find(({ id }) => id === selected) ?? roadAtGarage(long.map((road) => ({ road, half: road.width / 2, line: lineOf(road.points) })))?.road.road
-}
-
-/** The eye of a rider: right side, 1.5 m above the road. `look` is a point 10 m ahead at the same height above the road. */
-export function riderAt(road: Road, bridges: readonly Bridge[], metres: number): { eye: [number, number, number]; look: [number, number, number] } {
-  const length = lengthOf(road)
-  const seenAt = (at: number): Point3 => {
-    const { at: [x, z], along } = pointAt(road, at)
-    // Past the end of the road the view goes straight on
-    const past = Math.max(at - length, 0)
-    // The middle of the right half
-    return beside({ at: [x + along[0] * past, z + along[1] * past], along }, road.width / 4, topAt(road, bridges, at) + EYE)
-  }
-  const from = Math.min(metres, length)
-  return { eye: seenAt(from), look: seenAt(from + AHEAD) }
 }

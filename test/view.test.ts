@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { idsInBox, inPicture } from '../src/view.ts'
+import { idsInBox, inPicture, middleOfBox } from '../src/view.ts'
 import type { Pixel } from '../src/view.ts'
 
 test('the box takes the objects whose foot is inside, from any corner, and none without a place on the picture', () => {
@@ -14,4 +14,10 @@ test('the box takes the objects whose foot is inside, from any corner, and none 
 test('a place outside the picture goes to its nearest edge', () => {
   const picture = { clientWidth: 800, clientHeight: 600 }
   assert.deepEqual([[100, 700], [-20, 50], [900, -5], [800, 600]].map(([x, y]) => inPicture([x, y], picture)), [[100, 600], [0, 50], [800, 0], [800, 600]])
+})
+
+test('the middle for a box shows all of it, and is never nearer than asked', () => {
+  const box = { minX: 0, maxX: 10, minZ: 0, maxZ: 20 }
+  assert.deepEqual(middleOfBox(box, 800, 480), { at: [5, 10], metres: 24 })
+  assert.deepEqual(middleOfBox(box, 800, 480, 40, 8), { at: [5, 10], metres: 60 })
 })

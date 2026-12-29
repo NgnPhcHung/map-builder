@@ -5,7 +5,7 @@ import type { Editor, Selection, Tool } from '../src/editor.ts'
 import type { Point, RoadPoint } from '../src/curve.ts'
 import { bridgesOf } from '../src/bridges.ts'
 import { exportMap, openFile } from '../src/files.ts'
-import { GROUPS, crownAt, familyOf, turnOfRoad } from '../src/items.ts'
+import { GROUPS, familyOf, turnOfRoad } from '../src/items.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
 import { roadOfHole } from '../src/road-shape.ts'
@@ -139,46 +139,11 @@ const thing = (id: string, asset: string, x: number, z: number, scale = 1) => ({
 /** A map with these things and nothing else. */
 const withThings = (...objects: ReturnType<typeof thing>[]) => ({ ...emptyMap(), objects })
 
-test('a click on the leaves of a tree selects it; a thing at the click comes first', () => {
-  // The leaves reach 1.91 x 1.2 = 2.29 m from the foot, the trunk 0.4 m
-  const pine = thing('pine', 'Tree_Pine', 0, 0, 1.2)
-  assert.deepEqual(hitTest(withThings(pine), undefined, [2, 0], 0.5), { item: 'pine' })
-  assert.equal(hitTest(withThings(pine), undefined, [3, 0], 0.5), undefined)
-  // The rock lies under the leaves and is drawn under them too
-  assert.deepEqual(hitTest(withThings(thing('rock', 'Rock_Single_A', 2, 0), pine), undefined, [2, 0], 0.5), { item: 'rock' })
-})
-
-test('the leaves of a coconut lean: they are clicked where the turn puts them', () => {
-  for (const [turn, leaning, away] of [[0, [3.5, 0], [-3.5, 0]], [Math.PI / 2, [0, -3.5], [0, 3.5]]] satisfies [number, Point, Point][]) {
-    const map = withThings({ ...thing('coconut', 'Tree_Coconut', 0, 0), turn })
-    assert.deepEqual(hitTest(map, undefined, leaning, 0.5), { item: 'coconut' }, `turn ${turn}`)
-    assert.equal(hitTest(map, undefined, away, 0.5), undefined, `turn ${turn}`)
-  }
-})
-
-test('the leaves are where their middle is in z too, and they grow with the scale', () => {
-  const banana = withThings(thing('banana', 'Tree_Banana', 0, 0))
-  assert.deepEqual(hitTest(banana, undefined, [0.2, -1.9], 0.5), { item: 'banana' })
-  assert.equal(hitTest(banana, undefined, [0.2, 1.7], 0.5), undefined)
-  assert.deepEqual(hitTest(withThings(thing('coconut', 'Tree_Coconut', 0, 0, 2)), undefined, [8.4, 0], 0.5), { item: 'coconut' })
-})
-
-test('between two trees the nearer middle of leaves wins', () => {
-  const west = thing('west', 'Tree_Pine', 0, 0, 1.2), east = thing('east', 'Tree_Pine', 4, 0, 1.2)
-  for (const map of [withThings(west, east), withThings(east, west)]) {
-    assert.deepEqual(hitTest(map, undefined, [1.9, 0], 0.5), { item: 'west' })
-    assert.deepEqual(hitTest(map, undefined, [2.1, 0], 0.5), { item: 'east' })
-  }
-  // The foot of the pine is nearer to the click, the leaves of the coconut are
-  const coconut = thing('coconut', 'Tree_Coconut', 0, 0), pine = thing('pine', 'Tree_Pine', 4, 0, 1.2)
-  assert.deepEqual(hitTest(withThings(coconut, pine), undefined, [2.1, 0], 0.5), { item: 'coconut' })
-})
-
-test('a tree on a road: its leaves win over the surface, not over a road point; beside the leaves it is the road', () => {
+test('a tree on a road: a click at its foot means the tree, not over a road point; beside the foot it is the road', () => {
   const { map } = withRoad().getSnapshot()
   const road = map.roads[0].id
   const full = { ...map, objects: [thing('pine', 'Tree_Pine', 0, -28, 1.2)] }
-  assert.deepEqual(hitTest(full, undefined, [1, -29], 0.5), { item: 'pine' })
+  assert.deepEqual(hitTest(full, undefined, [0, -28], 0.5), { item: 'pine' })
   assert.deepEqual(hitTest(full, { road }, [0, -30], 0.5), { road, point: 1 })
   assert.deepEqual(hitTest(full, undefined, [0, -30], 0.5), { road, point: 1 })
   // 3 m beside the pine, and 10 m
@@ -187,11 +152,12 @@ test('a tree on a road: its leaves win over the surface, not over a road point; 
   assert.deepEqual(hitTest(full, undefined, [0, -34], 0.5), { road })
 })
 
-test('the 3D view says what it sees: leaves do not take its click', () => {
+test('what the map says it sees decides the click, not only the place', () => {
   const editor = createEditor(withThings(thing('pine', 'Tree_Pine', 0, 0, 1.2)))
-  assert.equal(editor.press([2, 0], 0.5, (time += 1000), false, null), 'empty')
+  assert.equal(editor.press([0, 0], 0.5, (time += 1000), false, null), 'empty')
   assert.equal(editor.getSnapshot().selection, undefined)
-  assert.equal(editor.press([2, 0], 0.5, (time += 1000)), 'item')
+  // The crown is seen 2 m from the foot
+  assert.equal(editor.press([2, 0], 0.5, (time += 1000), false, { item: 'pine' }), 'item')
   assert.deepEqual(editor.getSnapshot().selection, { item: 'pine' })
 })
 
@@ -205,7 +171,6 @@ test('an old map with faults opens and takes a click, and a map is saved as the 
   const spots: Point[] = [[-40, 0], [-20, 0], [-60, 0], [500, 500]]
   for (const at of spots) {
     hitTest(map, undefined, at, 0.5)
-    crownAt(map.objects, at)
   }
   assert.equal(JSON.stringify(editor.getSnapshot().map), opened)
   // Opening gives the second of two equal ids a new one, as before
@@ -213,7 +178,7 @@ test('an old map with faults opens and takes a click, and a map is saved as the 
 
   const { text = '' } = exportMap(withThings(thing('pine', 'Tree_Pine', -40, 0, 1.2)), [])
   await openFile(editor, file(text))
-  click(editor, [-38, 0])
+  click(editor, [-40, 0])
   assert.deepEqual(editor.getSnapshot().selection, { item: 'pine' })
   assert.equal(exportMap(editor.getSnapshot().map, []).text, text)
 })
@@ -397,7 +362,7 @@ test('heights stay after a neighbour is deleted, and after save and open', async
   assert.deepEqual(points(next), [[0, -30, 6], [60, -30, 2]])
 })
 
-// -- What the 3D view saw --
+// -- What the map showed --
 
 const rock = (id: string, x: number, z: number) => ({ id, asset: 'Rock_Single_A', x, z, turn: 0, scale: 1, seed: 0 })
 /** A road 'a' with a middle point 2 m high, and the given objects. */
@@ -497,7 +462,7 @@ test('dragHeight', () => {
   }
 })
 
-// -- The Hole tool in 3D: `seen` is the road at the mouse, or null --
+// -- The Hole tool on the map: `seen` is the road at the mouse, or null --
 
 const UNDER = 'A hole must be fully on one road, with no other road above it'
 const asphalt = (id: string, width: number, points: RoadPoint[]): Road => ({ id, surface: 'asphalt', width, points })
@@ -542,7 +507,7 @@ test('no seen road gets no hole, also where a road lies above that place', () =>
   assert.deepEqual([holes(), editor.getSnapshot().notice, editor.getSnapshot().canUndo], [[], UNDER, false])
 })
 
-test('without `seen`, as on the flat map, the road on top takes the hole', () => {
+test('without `seen` the road on top takes the hole', () => {
   const { editor, press, roadsUnderHoles } = holesOn(crossing)
   press([0, 0])
   assert.deepEqual(roadsUnderHoles(), ['deck'])
@@ -581,7 +546,7 @@ test('random holes stay off a road beside the clicked one', () => {
     return new Set(roadsUnderHoles())
   }
   assert.deepEqual(clicks({ road: 'a' }), new Set(['a']))
-  // As on the flat map
+  // Nothing says which road is seen
   assert.deepEqual(clicks(), new Set(['a', 'b']))
 })
 
@@ -668,7 +633,7 @@ test('the next object is rolled before the click, and anew after it, for another
   assert.equal(familyOf(roll([0, 0]).asset), editor.getSnapshot().kind)
 })
 
-test('preview takes the road seen in 3D and the bridges, as press does', () => {
+test('preview takes the road seen on the map and the bridges, as press does', () => {
   const { editor, press, holes } = holesOn(crossing)
   const { bridges } = bridgesOf(crossing)
   assert.equal(editor.preview([0, 0], 1, { road: 'lower' }, bridges), undefined)

@@ -2,18 +2,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { ASSETS, GRASS_KINDS, HOLES, WALL_KINDS } from '../src/assets.ts'
-import { CARDS, LEAVES, TOP, cellAt } from '../src/pictures.ts'
+import { CARDS, cellAt } from '../src/pictures.ts'
 
 const assets = [...ASSETS.keys()]
-
-test('the top sheet has each of the 48 assets once, and its square is large enough for the thing', () => {
-  assert.equal(assets.length, 48)
-  assert.deepEqual(Object.keys(TOP.metres), assets)
-  for (const [name, { crown, radius }] of ASSETS) {
-    assert.ok(TOP.metres[name] > 0, name)
-    assert.ok(TOP.metres[name] >= 2 * (crown ?? radius) * 0.8, `${name}: ${TOP.metres[name]} m is too small`)
-  }
-})
 
 test('the card sheet has the assets, holes, walls and kinds of grass', () => {
   const names = [...assets, ...HOLES.keys(), ...WALL_KINDS.keys(), ...GRASS_KINDS]
@@ -21,13 +12,6 @@ test('the card sheet has the assets, holes, walls and kinds of grass', () => {
   assert.deepEqual([...CARDS.names].sort(), names.sort())
   assert.deepEqual(Object.keys(CARDS.metres).sort(), names)
   for (const name of CARDS.names) assert.ok(CARDS.metres[name] > 0, name)
-})
-
-test('each tree has a circle of leaves inside its picture', () => {
-  assert.deepEqual(Object.keys(LEAVES), [...ASSETS].filter(([, { crown }]) => crown).map(([name]) => name))
-  for (const [name, { x, z, radius }] of Object.entries(LEAVES)) {
-    assert.ok(radius > 0 && Math.max(Math.abs(x), Math.abs(z)) + radius <= TOP.metres[name] / 2, name)
-  }
 })
 
 test('a cell is found row by row', () => {
@@ -47,12 +31,9 @@ function webpSize(data: Buffer): [number, number] {
   return [data.readUInt16LE(26) & 0x3fff, data.readUInt16LE(28) & 0x3fff]
 }
 
-test('both sheets are WebP files of the size of their cells, together below 1.5 MB', async () => {
-  let bytes = 0
-  for (const [{ file, cell, columns }, count] of [[TOP, assets.length], [CARDS, CARDS.names.length]] as const) {
-    const data = await readFile(new URL(`../public/${file}`, import.meta.url))
-    bytes += data.length
-    assert.deepEqual(webpSize(data), [columns * cell, Math.ceil(count / columns) * cell], file)
-  }
-  assert.ok(bytes < 1_500_000, `${bytes} bytes`)
+test('the sheet is a WebP file of the size of its cells, below 1.5 MB', async () => {
+  const { file, cell, columns, names } = CARDS
+  const data = await readFile(new URL(`../public/${file}`, import.meta.url))
+  assert.deepEqual(webpSize(data), [columns * cell, Math.ceil(names.length / columns) * cell])
+  assert.ok(data.length < 1_500_000, `${data.length} bytes`)
 })

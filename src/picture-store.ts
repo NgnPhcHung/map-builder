@@ -6,8 +6,9 @@ import type { Kept, Place, Size } from './picture.ts'
 type Image = Size & { close: () => void }
 /** No record: remove. A blob only when the picture is new. */
 export type SavePicture = (kept?: Kept, blob?: Blob) => Promise<void>
+export type Loaded<T = ImageBitmap> = Kept & { readonly image: T }
 export type PictureState<T> = {
-  readonly loaded?: Kept & { readonly image: T }
+  readonly loaded?: Loaded<T>
   readonly points: readonly Point[] // of the scale, in picture pixels
   readonly message: string
 }

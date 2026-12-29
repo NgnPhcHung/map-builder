@@ -3,11 +3,10 @@ import { test } from 'node:test'
 import { bridgesOf } from '../src/bridges.ts'
 import type { Point } from '../src/curve.ts'
 import { createEditor, emptyMap } from '../src/editor.ts'
-import { endHandles, handleAt, handlesOf, turnHandle, turnTo } from '../src/handles.ts'
+import { endHandles, handlesOf, turnHandle, turnTo } from '../src/handles.ts'
 import { findItem } from '../src/items.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
 import { topAt } from '../src/road-shape.ts'
-import { HIT } from '../src/view.ts'
 
 const mapOf = (patch: Partial<MapFile> = {}): MapFile => ({ ...emptyMap(), ...patch })
 const road = (id: string, points: Road['points'], width = 10.6): Road => ({ id, surface: 'asphalt', width, points })
@@ -52,7 +51,7 @@ const picked = (map: MapFile, id: string) => {
   editor.select(id)
   return editor
 }
-const flat = () => 0.1
+const PIXEL = 0.1
 
 test('a selected road has two handles, at the height of its ends; a thing has one for the turn', () => {
   const hill = road('a', [[0, 0], [60, 0], [120, 0, 4]])
@@ -63,7 +62,7 @@ test('a selected road has two handles, at the height of its ends; a thing has on
     gates: [{ id: 'g', x: 0, z: -30, turn: 0, height: 3, width: 10.6 }],
   })
   const { bridges } = bridgesOf(map.roads)
-  const of = (id: string) => handlesOf(picked(map, id).getSnapshot(), bridges, flat).map(({ kind, level }) => [kind, Math.round(level * 100) / 100])
+  const of = (id: string) => handlesOf(picked(map, id).getSnapshot(), bridges, PIXEL).map(({ kind, level }) => [kind, Math.round(level * 100) / 100])
   assert.deepEqual(of('a'), [['start', 0], ['end', 4]])
   assert.deepEqual(of('o'), [['turn', 0]])
   assert.deepEqual(of('g'), [['turn', 3]])
@@ -76,7 +75,7 @@ test('a selected road has two handles, at the height of its ends; a thing has on
 test('there are no handles with nothing selected, with another tool, and while a road is drawn or gets longer', () => {
   const map = mapOf({ roads: [road('a', [[0, 0], [60, 0]])] })
   const editor = createEditor(map)
-  const count = () => handlesOf(editor.getSnapshot(), [], flat).length
+  const count = () => handlesOf(editor.getSnapshot(), [], PIXEL).length
   assert.equal(count(), 0)
   editor.select('a')
   assert.equal(count(), 2)
@@ -86,22 +85,6 @@ test('there are no handles with nothing selected, with another tool, and while a
   assert.equal(count(), 2)
   editor.setTool('wall')
   assert.equal(count(), 0)
-})
-
-test('handleAt: a handle is hit, but a point of the selected road comes first', () => {
-  const map = mapOf({ roads: [road('a', [[0, 0], [100, 0]])] })
-  const state = picked(map, 'a').getSnapshot()
-  assert.equal(handleAt(state, [], [102.6, 0], 0.1)?.kind, 'end')
-  assert.equal(handleAt(state, [], [-2.6, 0.5], 0.1)?.kind, 'start')
-  assert.equal(handleAt(state, [], [102.6 + 1.2, 0], 0.1), undefined)
-  // Far out, the (+) is 26 m from the end; a point of the road that lies there comes before it
-  const loop = road('b', [[-20, 0], [-20, 40], [60, 40], [60, 0], [0, 0], [20, 0]])
-  const at = endHandles(loop, 1).end
-  const under = road('b', [at, ...loop.points.slice(1)])
-  const busy = picked(mapOf({ roads: [under] }), 'b').getSnapshot()
-  const { end } = endHandles(under, 1)
-  assert.ok(Math.hypot(end[0] - at[0], end[1] - at[1]) < HIT, 'the point is under the handle')
-  assert.equal(handleAt(busy, [], end, 1), undefined)
 })
 
 test('turnTo: the angle of the mouse around the thing, with Shift in steps of 15 degrees', () => {

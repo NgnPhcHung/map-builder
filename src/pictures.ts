@@ -1,55 +1,5 @@
-// The two sheets of pictures in public/pictures. pictures.html makes the files and the tables below: see the README.
+// The sheet of pictures in public/pictures. pictures.html makes the file and the table below: see the README.
 // The order of the keys is the order in a sheet, row by row.
-const topMetres: Readonly<Record<string, number>> = {
-  Branch_A: 1.62,
-  Branch_B: 1.13,
-  Branch_C: 1.89,
-  Grass_Plume_A: 0.74,
-  Grass_Plume_B: 0.89,
-  Grass_Plume_C: 0.43,
-  Grass_Short_A: 0.6,
-  Grass_Short_B: 0.94,
-  Grass_Short_C: 0.38,
-  Grass_Tall_A: 1.25,
-  Grass_Tall_B: 1.39,
-  Grass_Tall_C: 0.67,
-  Plant_Low_A: 0.86,
-  Plant_Low_B: 0.94,
-  Plant_Low_C: 0.92,
-  Rock_Basalt_A: 2.12,
-  Rock_Basalt_B: 2.37,
-  Rock_Basalt_C: 3.83,
-  Rock_Moss_A: 2.77,
-  Rock_Moss_B: 2.96,
-  Rock_Moss_C: 1.99,
-  Rock_Red_A: 2.7,
-  Rock_Red_B: 3.63,
-  Rock_Red_C: 2.47,
-  Rock_Single_A: 2.01,
-  Rock_Single_B: 2.64,
-  Rock_Single_C: 1.37,
-  Rock_Stack_A: 3.55,
-  Rock_Stack_B: 3.37,
-  Rock_Stack_C: 2.61,
-  Stones_A: 0.65,
-  Stones_B: 1.11,
-  Stones_C: 0.69,
-  Tree_Flame: 10.65,
-  Tree_Pine: 4.64,
-  Tree_Coconut: 11.3,
-  Tree_Banyan: 10.13,
-  Tree_Dalat: 6.51,
-  Tree_Bamboo: 9.98,
-  Tree_Almond: 8.04,
-  Tree_Banana: 6.08,
-  Bush_Green: 2.28,
-  Bush_Reed: 3.71,
-  Bush_Bougainvillea: 3.01,
-  Rock_Boulder: 2.26,
-  Rock_Slabs: 3.98,
-  Rock_Karst: 3.38,
-  Rock_Pile: 3.83,
-}
 const cardMetres: Readonly<Record<string, number>> = {
   Branch_A: 1.51,
   Branch_B: 1.06,
@@ -114,21 +64,6 @@ const cardMetres: Readonly<Record<string, number>> = {
   Field_Mix: 4,
   Plate_Mix: 4,
 }
-
-/** Where the leaves of each tree are in the picture from above: one circle, its middle from the foot at turn 0, in metres at scale 1. */
-export const LEAVES: Readonly<Record<string, { x: number; z: number; radius: number }>> = {
-  Tree_Flame: { x: -0.03, z: 0.05, radius: 4.35 },
-  Tree_Pine: { x: -0.02, z: -0.01, radius: 1.91 },
-  Tree_Coconut: { x: 1.75, z: -0.03, radius: 2.57 },
-  Tree_Banyan: { x: 0.05, z: -0.08, radius: 4.63 },
-  Tree_Dalat: { x: 0.07, z: 0.04, radius: 2.96 },
-  Tree_Bamboo: { x: 0.14, z: -0.32, radius: 3.19 },
-  Tree_Almond: { x: 0.03, z: 0.04, radius: 3.72 },
-  Tree_Banana: { x: 0.2, z: -0.33, radius: 1.76 },
-}
-
-/** From straight above, +X to the right. `metres`: the side of the square that a picture shows at scale 1, with the foot of the thing in its middle. */
-export const TOP = { file: 'pictures/top.webp', cell: 256, columns: 8, metres: topMetres }
 
 /** From the front and above. `metres`: the width at scale 1, for the text on a card. */
 export const CARDS = { file: 'pictures/cards.webp', cell: 192, columns: 8, names: Object.keys(cardMetres), metres: cardMetres }

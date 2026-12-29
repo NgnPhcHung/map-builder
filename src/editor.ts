@@ -10,7 +10,7 @@ import type { Point, RoadPoint } from './curve.ts'
 import { createGrassStroke } from './grass.ts'
 import type { GrassBrush } from './grass.ts'
 import { heightAt, heightOf, withHeight } from './heights.ts'
-import { GROUPS, SEEDS, crownAt, familyOf, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
+import { GROUPS, SEEDS, familyOf, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
 import type { Found } from './items.ts'
 import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
@@ -105,9 +105,6 @@ export function hitTest(map: MapFile, selection: Selection | undefined, at: Poin
     const hit = pointOf(road)
     if (hit) return hit
   }
-  // Leaves lie over the road, so a click on them means the tree
-  const tree = crownAt(map.objects, at)
-  if (tree) return { item: tree.id }
   const road = roads.find(({ width, points }) => {
     const reach = Math.max(width / 2, tolerance)
     return distanceToRoad(at, lineOf(points), reach + 1) <= reach
@@ -297,7 +294,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     return size !== undefined && holeOnRoad(hole, size, roadLines())
   }
   const HOLE_OFF = 'A hole must be fully on one road'
-  const HOLE_UNDER = `${HOLE_OFF}, with no other road above it` // the 3D view
+  const HOLE_UNDER = `${HOLE_OFF}, with no other road above it` // where the road at the mouse is seen
 
   /** The map with this object, hole, gate or wall in place of the one with its id. */
   const replaced = (next: MapObject | Hole | Gate | Wall): MapFile => {
@@ -408,7 +405,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
     }
   }
 
-  /** Where a hole can go. In 3D `seen` is the road at the mouse, or null. */
+  /** Where a hole can go. `seen` is the road that the map shows at the mouse, or null. */
   const holeGround = (at: Point, seen: Selection | null | undefined, bridges: readonly Bridge[]) => {
     // Only a road under the click and as high as the seen one there takes a hole: the seen one, or one it joins in a junction
     const seenRoad = map.roads.find(({ id }) => id === seen?.road)
@@ -444,7 +441,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       const near = roadsAt(roads, at)
       const hole = near
         .map((road): Hole => ({ id: crypto.randomUUID(), asset: holeKind, x, z, turn: turnOfRoad(road.points, at) }))
-        // In 3D it must belong to the road that gave the turn, not to one above it
+        // With a seen road, it must belong to the road that gave the turn, not to one above it
         .find((next, i) => (seen === undefined ? holeFits(next) : belongs(next, [near[i]])))
       return hole ? { kind: 'hole', index: map.holes.length, value: hole } : off
     }
@@ -740,7 +737,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       emit()
     },
 
-    /** A main button press. `tolerance` is the hit size in metres. `seen` is what the 3D view shows at the mouse, for Select and Hole: null when it shows nothing for them there. `bridges` are the ones of that view, for Hole. */
+    /** A main button press. `tolerance` is the hit size in metres. `seen` is what the map shows at the mouse, for Select and Hole: null when it shows nothing for them there. `bridges` are the ones of the map that is shown, for Hole. */
     press: (where: Point, tolerance: number, time: number, erase = false, seen?: Selection | null, bridges: readonly Bridge[] = []): 'point' | 'item' | 'empty' | 'done' | 'stroke' => {
       endDrag()
       if (tool === 'scale' || tool === 'picture') return 'done'

@@ -1,5 +1,5 @@
-// What the flat map and the 3D view share. No Three.js here: the flat map loads this file
-import { fitCamera } from './camera.ts'
+// What the panels and the map share. No Three.js here: the first page loads this file
+import { fitZoom } from './camera.ts'
 import type { Box, Point } from './curve.ts'
 import { HOUSE, KEEP_FREE } from './map-file.ts'
 import type { MapObject } from './map-file.ts'
@@ -11,7 +11,6 @@ export type ViewControls = {
   fit: () => void
   goTo: (id: string) => void // also selects it
   middle: () => Middle
-  show: (middle: Middle) => void
   isPressed: () => boolean // a mouse button holds a thing or a stroke
   space: (down: boolean) => void
   dropBox: () => void // the box that is being pulled goes, and chooses nothing
@@ -20,12 +19,18 @@ export type ViewControls = {
 export const HIT = 8 // pixels around a point
 export const SLOP = 3 // pixels a press may move and still be a click
 
-export const GARAGE: Box = {
+const GARAGE: Box = {
   minX: Math.min(HOUSE.minX, KEEP_FREE.minX),
   maxX: Math.max(HOUSE.maxX, KEEP_FREE.maxX),
   minZ: Math.min(HOUSE.minZ, KEEP_FREE.minZ),
   maxZ: Math.max(HOUSE.maxZ, KEEP_FREE.maxZ),
 }
+
+/** Where the map opens, and what "Fit to garage" shows. At 50 m the house alone would fill the picture from above. */
+export const AT_GARAGE: Middle = { at: [(GARAGE.minX + GARAGE.maxX) / 2, (GARAGE.minZ + GARAGE.maxZ) / 2], metres: 100 }
+
+/** The metres that one pixel shows, for a camera without perspective and a picture this many pixels tall. */
+export const metresPerPixel = ({ top, bottom, zoom }: { top: number; bottom: number; zoom: number }, height: number) => (top - bottom) / zoom / height
 
 // -- The box around objects --
 
@@ -53,6 +58,6 @@ export function showBox(element: HTMLElement | null, a?: Pixel, b?: Pixel) {
 
 /** The middle that shows the whole box in a picture of this size, with `margin` pixels around it and at most `closest` pixels for a metre. */
 export function middleOfBox(box: Box, width: number, height: number, margin?: number, closest = Infinity): Middle {
-  const zoom = Math.min(fitCamera(box, width, height, margin).zoom, closest)
+  const zoom = Math.min(fitZoom(box, width, height, margin), closest)
   return { at: [(box.minX + box.maxX) / 2, (box.minZ + box.maxZ) / 2], metres: height / zoom }
 }

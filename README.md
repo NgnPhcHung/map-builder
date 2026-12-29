@@ -1,6 +1,6 @@
 # Map Builder
 
-Status on 2026-12-28: Big Boss approved the map format and the collision way, see "Decided by Big Boss". Big Boss chose canvas for the editor. All 14 tasks of the "Build plan of the editor" are built and tested. The game does not read a map file yet.
+Status on 2026-12-29: Big Boss approved the map format and the collision way, see "Decided by Big Boss". The editor is built and tested, with one map from straight above. The game does not read a map file yet.
 
 An app that turns a screenshot or a hand drawing into a map file. The game Ride Roam (folder `../buildrideroam`; Three.js, Vite, TypeScript) reads that file and builds the map with 3D assets that Big Boss provides later.
 
@@ -93,8 +93,8 @@ Sizes are in `../3d-research/nature/nature-spec.md` and `../3d-research/road/roa
 
 - `sand` and `wet` act like `dirt` in the editor: 4 m wide at first (an estimate), no middle line, no bridge.
 - `wet` is always wet. It does not depend on rain.
-- The editor uses its own clear colours, because wet dirt and asphalt are both dark on a small map. The colours in the game are the ones of `modeling` (`../3d-research/dirt/dirt.ts`).
-- Open, for the plan of the game: if `sand` and `wet` give less grip.
+- The editor shows the road colours of `modeling` (`../3d-research/dirt/dirt.ts`), on the map and on the cards.
+- `sand` and `wet` give less grip than `dirt` (decided by Big Boss, 2026-12-28; not built yet). The game takes the grip from the type of the road, so the map file needs no field for it.
 
 ### Road heights (approved by Big Boss, 2026-12-27; the game has no heights yet)
 
@@ -150,9 +150,9 @@ The game has the house at a fixed place (`../buildrideroam/src/house-plan.ts:15`
 
 ## The editor
 
-Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The details below are the design shown to Big Boss.
+The map was Canvas 2D at first (2026-12-27). On 2026-12-29 Big Boss chose one 3D map in place of the flat map and the 3D view. The same day Big Boss chose the top view only, as in the reel: a plain white board, no background and no ride. The flat map, the ride and the drawn sky are deleted; they are in the git history.
 
-- Two views of one map: the flat map (2D) and the 3D view. The tools work in both, with the same undo, see "3D view".
+- One map with the 3D models, seen only from straight above, see "The map".
 - The tools are in a tray at the bottom, with the tabs Select, Roads, Nature, Walls, Grass, Holes and gates and Screenshot. The map ends where the tray starts, so the tray hides nothing. A tab takes the tool of its last card. "Hide" folds the tray to its tabs. It is off while "Set scale" is on, because the distance is typed in the tray.
 - A card shows a picture, a name and the size in metres. A road card shows a colour and the width, the gate a line and no size. In "Nature", "One" places one thing of one card, "Brush" paints the ticked cards of one group and "Row" puts them along a line. In "One", another group takes its first card. In "Brush" and "Row", the last ticked card stays. A click on a card in "One", Grass, Walls or Holes turns Random off.
 - The panel at the top left has the files and the notices. Files of the tray: `src/Tray.tsx`, `src/Card.tsx`, `src/tabs.ts` (which tab belongs to a tool).
@@ -160,7 +160,7 @@ Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The deta
 - Turn: a selected object, hole, gate or wall has a round handle. Drag it around the thing, with Shift in steps of 15 degrees. A wall turns around its start. One drag is one undo step.
 - Copy: the copy of an object or a wall stands beside the first one, 0.5 m away toward +X, or toward -X at the limit of the map. The copy of a hole goes along its road to the first free place, forward and then back, up to 20 m. The copy is selected, so more clicks make a row. Not for roads and gates.
 - Extend: the (+) at an end of the selected road, or the buttons "Extend start" and "Extend end". Click to add points. Enter, a double click or "Done" ends it as one undo step, Escape changes nothing, Backspace takes the last new point. The new points have the height of that end. Surface and width stay. Undo in the middle drops the new points and ends it.
-- Screenshot: click two points and type the real distance, then move and turn the picture under the locked garage. It is never saved in the map file. Its fields are in the tab Screenshot, which also opens when a picture is pasted or dropped.
+- Screenshot: click two points and type the real distance, then move and turn the picture. It lies on the ground, under the grass, the roads and all things. It is never saved in the map file. Its fields are in the tab Screenshot, which also opens when a picture is pasted or dropped.
 - Road: click to add points, drag to correct them. Wall: click to place the start, then add pieces with buttons. The road curve comes from Three.js, same version as the game.
 - Brush: fills a painted area with mixed trees, rocks or grass, with random shape, turn and size, none on a road.
 - Row: hold and drag a line, and the ticked cards stand along it at an equal distance, the field "Distance (m)", 1 to 50 m, first 5 m. A number outside it gives a notice and the last good one stays. The things show while you pull, and release keeps them as one undo step. Escape takes them back. A click without a drag places one. Shape, turn, size and mix are random as with the brush, and each thing keeps its look when the line changes. Nothing stands on a road, a wall, another trunk or, in a map without gates, the garage, the same as with the brush: that place stays empty, and the others do not move up. The row ends at the 2,000 m limit of the map and at the limit of objects.
@@ -170,47 +170,42 @@ Big Boss chose Canvas 2D for the map (2026-12-27), not SVG or Three.js. The deta
   - "Delete", Delete and Backspace remove all of them. Each move, copy and delete is one undo step. After undo or redo the objects that are still there stay chosen.
   - "Done", Escape, a click on empty ground, another tool or a click on a thing that is not chosen ends the choice. A click on a chosen object keeps it.
 - Grass: paints squares of high, normal or mixed grass, as a field or as single plates. Painting over a square replaces it, Alt + paint removes grass. It leaves out wall areas and, in a map without gates, the garage. The pieces between high and mixed grass are chosen and turned by themselves.
-- With a card of One, a hole, the gate or a wall, a half clear picture hangs at the mouse, in both views. It shows what the next click places, with the same place, turn and size, and there is none where a click would be refused. The next object is rolled before the click. There is no picture with a finger or a pen, while a mouse button is held, or during a ride. With Random on only the gate has one, as Random does not change a gate.
+- With a card of One, a hole, the gate or a wall, a half clear picture hangs at the mouse. It shows what the next click places, with the same place, turn and size, and there is none where a click would be refused. The next object is rolled before the click. There is no picture with a finger or a pen, or while a mouse button is held. With Random on only the gate has one, as Random does not change a gate.
 - A card stays taken after a click. "Done" (at the right of the tabs) or Escape goes back to Select. Escape first drops a road that is being drawn.
 - Random (a switch beside the cards of One, Brush, Row, Grass, Holes and Walls): one click or stroke picks the number, types and radius by itself. For Row it picks the mix only: the distance stays the one in the field.
 - A random wall needs a road within 30 m. It runs along that road and faces it.
 - Problems: errors are shown live and block Save. A tight bend is only a warning: this is not built, because the smallest bend radius is still an open question.
 - Autosave in the browser.
-- The flat map shows trees, bushes, rocks and small things as pictures from above, turned and sized as in the map. A small one stays a shape: with a picture 8 pixels wide or less, and in a map with more than 2000 objects 16 pixels or less. Trees are a little see-through, so that a hole, a gate or a wall under them can be seen. The blue and red marks of those three, and a selected hole, gate or wall, are drawn over the trees.
-- A click on the leaves of a tree selects the tree, also where they lie over a road. Each kind of tree has one circle for its leaves; between two trees the one with the nearer circle middle wins. A road point or another thing at the click comes first. To work on the road under a tree, click beside the leaves. A drag that starts on the leaves moves the tree; Space + drag still moves the map.
-- Two parts come from Big Boss's project dotto (https://github.com/NgnPhcHung/dotto): the camera (`camera.ts`, without the pixel rounding and fixed zoom steps) and the autosave (`indexeddb-store.adapter.ts`). The editor state lives outside React, as in dotto. Each undo step keeps the whole map.
+- A click selects the thing that is seen under the mouse, so a click on the leaves of a tree selects the tree, also over a road. To work on the road under a tree, click beside the leaves. A drag that starts on the leaves moves the tree; Space + drag moves the map.
+- Two parts come from Big Boss's project dotto (https://github.com/NgnPhcHung/dotto): the camera of the first flat map (replaced by `src/top-view.ts` on 2026-12-29) and the autosave (`indexeddb-store.adapter.ts`). The editor state lives outside React, as in dotto. Each undo step keeps the whole map.
 - Not in the first version: "Find road", online saving.
 
-### 3D view (approved by Big Boss, 2026-12-28)
+### The map (3D view approved by Big Boss on 2026-12-28, the only map since 2026-12-29)
 
-The button "3D" shows the map with the real models, and "2D" goes back to the flat map. You can edit in both. The panel, the bar, the tray (without the tab Screenshot), the list of problems and undo work the same, on the same map. The selected thing, the tool and the place on the map stay the same when the view changes. A click on a problem moves the camera there. A map with errors opens too, to find the mistake.
+The map shows the real models from straight above, with north (-Z) at the top. The camera does not tilt or turn (Big Boss, 2026-12-29), and there is no perspective: one metre has the same size everywhere on the screen, also on a raised road. The map opens on the garage with 100 m of ground from top to bottom, as "Fit to garage" does. A map with errors opens too, to find the mistake.
 
-| Input in 3D | What it does |
+| Input | What it does |
 |---|---|
-| Left click or drag | The chosen tool, as in 2D. Select on empty ground moves the map, as in 2D |
-| Right drag, or Ctrl or Cmd + drag | Turns the camera |
-| Shift + drag, with Select | The box, as in 2D: the objects whose foot you see inside it are chosen, also a foot behind the house, not one behind the camera |
-| Middle drag, or Space + drag | Moves the map |
-| Wheel, pinch | Zoom |
-| Click on a tree, rock or wall | Selects what is seen under the mouse, not the ground behind it |
-| Road point | The selected road has a ball at the height of each point (on a bridge the road can be higher than its ball). Drag a ball to move the point. An arrow above the chosen ball: drag up or down for the height, 0 to 100 m, one undo step |
-| Turn handle, (+) at the ends of a road | As in 2D. The turn follows the mouse on the level of the foot of the thing |
+| Left click or drag | The chosen tool. Select on empty ground moves the map |
+| Shift + drag, with Select | The box: the objects whose foot you see inside it are chosen, also a foot under a roof or a tree |
+| Right or middle drag, or Space + drag | Moves the map |
+| Wheel, pinch, + and - | Zoom, from 4 m to 10,000 m of ground from top to bottom. The wheel goes to the mouse |
+| Click on a tree, rock or wall | Selects what is seen under the mouse, not the ground under it |
+| Road point | The selected road has a ball at each point. Drag a ball to move the point. Above the chosen ball on the screen stands an arrow: drag it up or down on the screen for the height, 0.1 m for a pixel at each zoom, 0 to 100 m, one undo step |
+| Turn handle, (+) at the ends of a road | See "The editor". |
 | Brush, Grass | The circle lies on the ground. Alt still erases |
-| Undo, redo, Delete, Enter, Escape | As in 2D. Escape does not close 3D, the button "2D" does |
+| Undo, redo, Delete, Enter, Escape | See "The editor" |
 
 - Objects, walls, roads, Brush, Row and Grass are placed where the mouse meets the ground, also under a raised road. A hole goes on the road that you see, but not on a road that is under another one: the editor then says so and places nothing. A new gate takes its place from the road that you see and stands on the ground, also under a raised road. Where roads lie over each other, its turn and width can be those of the other road.
-- While a raised road gets longer, a click lands on the level of that end, not on the ground.
-- A dragged thing keeps its distance to the mouse, so it does not jump. A road point and a gate keep their height. A hole moves at the height where you took it: if you drag it off a raised road to a lower place, it is no longer under the mouse. A click on the sky does nothing.
-- While you drag a road point, the grass beside the road is not cut again. It follows when you release the button, so the drag stays quick.
-- The blue and red marks are drawn on top of everything. So the mark of a thing behind the house can be seen, but the thing itself is hidden: turn the camera.
-- Only in 2D: the screenshot, with "Set scale" and "Move picture", and the scale bar.
-- It opens above the place that the flat map showed, but never nearer than 50 m.
-- "Ride" goes along the selected road; without one, along the road nearest to the garage exit. A ride is only for looking: the panel, the problems and the keys are off, and the bar and the tray are gone. The eye is 1.5 m above the road, 60 km/h, on the right side. "Stop" stands still, drag turns the head, the slider jumps to a place, "From above" goes back to editing at that place. On a hill or a bridge the free view then stays at that height or above it, until "From above" is pressed at a lower place or the 3D view is opened again.
-- If the browser has no WebGL or a model file is missing, a note says so and the flat map stays.
+- A dragged thing keeps its distance to the mouse, so it does not jump. A road point and a gate keep their height.
+- An arrow in each gate shows the way of riding. The edges of a raised road are drawn, so a bridge is seen without shadows.
+- The blue and red marks are drawn on top of everything, so the mark of a thing under a roof or a tree can be seen.
+- If the browser has no WebGL, or a model file is missing, a message says so in the middle of the map, with the button "Try again". The files, undo and the autosave still work, so no work is lost.
 - An unknown name in the map is a red box of 1 m.
 - Different from the game, or not decided there yet: a hole is a dark patch, a raised road has plain sides down to the ground, a bridge has no pillars or rails, a gate is a plain frame 5 m high, the land is flat at height 0, the garage and house stand 5 mm higher, and the seed of rocks and grass changes nothing.
-- Grass: full shape up to 45 m from the camera, simple shape up to 200 m, then only the colour of the ground. Single plates have no simple shape: they keep the full one up to 200 m. Known limits: a third road at a junction cuts no blades, a very narrow bend keeps a few blades on its inner tip, a few blades can stand on the last 3 m of a road, and grass is also cut under a bridge.
-- Files: `src/View3d.tsx` (camera and buttons, loaded only when "3D" is pressed), `src/tools3d.ts` (the mouse), `src/marks.ts` (balls, arrow, handles and lines), `src/scene.ts` and `src/scene-grass.ts` (map to Three.js scene), `src/pick.ts` (what is under the mouse), `src/mark-lines.ts` (where the lines lie), `src/models.ts` (reads the model files), `src/road-shape.ts` (heights and shape of a road, without Three.js).
+- Painted grass is a flat colour, as in the reel: dark green for high, middle green for mixed, light green for normal grass. It lies under the roads and over the screenshot. The map does not show the blades of the game.
+- The board (Big Boss, 2026-12-29, "top view like reel"): plain white with small dots and a thin frame with green corners, on a pale page. The dots stand at whole metres; their distance changes with the zoom, so they never get dense. The board is at least 400 x 400 m around the garage and grows with the map, 80 m around all things and the screenshot. Things can also be placed outside it. There are no shadows.
+- Files: `src/View3d.tsx` (the scene in the page, loaded after the page), `src/top-view.ts` (the camera from above), `src/tools3d.ts` (the mouse), `src/marks.ts` (balls, arrow, handles and lines), `src/scene.ts` (map to Three.js scene), `src/pick.ts` (what is under the mouse), `src/mark-lines.ts` (where the lines lie), `src/models.ts` (reads the model files), `src/road-shape.ts` (heights and shape of a road, without Three.js).
 
 The models and the tree code are copies. When `modeling` or the game changes them, copy them again from this folder and run `npm test`:
 
@@ -222,11 +217,11 @@ cp ../buildrideroam/public/kit.glb public/models/
 - Not `../3d-research/map/kit.glb`: that is another version.
 - `src/plant.ts` is `../buildrideroam/src/plant.ts` with two changes to keep: `recipeNames` with its helper `recipesOf`, and `randomOf` from the game's `layout.ts` inside the file instead of an import.
 
-The pictures are made from the models, into `public/pictures/top.webp` (the flat map) and `cards.webp` (the things from the front, on the cards of the tray). Make them again when a model, `src/plant.ts` or the list of assets changes:
+The pictures on the cards of the tray are made from the models, into `public/pictures/cards.webp`. Make them again when a model, `src/plant.ts` or the list of assets changes:
 
 1. `npm run dev`, then open http://localhost:5175/pictures.html. This page is not part of the build.
-2. Save both files with the two links into `public/pictures/`.
-3. Copy the three tables from the page into `topMetres`, `cardMetres` and `LEAVES` in `src/pictures.ts`.
+2. Save the file with the link into `public/pictures/`.
+3. Copy the table from the page into `cardMetres` in `src/pictures.ts`.
 4. `npm test`.
 
 First sketch and data flow:
@@ -290,7 +285,7 @@ Many game files use `onRoad` and the lists in `layout.ts`, so the free road is a
 
 ## Build plan of the editor (approved by Big Boss, 2026-12-27)
 
-Vite, TypeScript, React for the panels, one Canvas 2D without a canvas library, Three.js 0.188.0 only for the curve. Tests with `node --test`. One task at a time:
+Vite, TypeScript, React for the panels, Three.js 0.188.0 for the map and the curve. Tests with `node --test`. One task at a time:
 
 1. Done: map file, its checks, and the shared test file for the curve (`test/curve-points.json`).
 2. Done: canvas base with zoom, move, grid, locked garage and keep-free zone. Start it with `npm run dev`, port 5175.
@@ -300,12 +295,13 @@ Vite, TypeScript, React for the panels, one Canvas 2D without a canvas library, 
 6. Done: open, save, autosave and the list of problems.
 7. Done: screenshot (scale, move and turn). It is kept only in the browser, until "Remove screenshot".
 8. Done: walls, the new format in the checks and the wall tool.
-9. Done: bridges, calculated in a web worker, with two buttons on a selected asphalt road: "Over other roads" and "Under other roads". They move the road to the end or the start of `roads`. The drawing shows the flat top with a dark edge and the ramps with a light edge.
+9. Done: bridges, calculated in a web worker, with two buttons on a selected asphalt road: "Over other roads" and "Under other roads". They move the road to the end or the start of `roads`. The map shows the flat top with a dark edge and the ramps with a lighter edge.
 10. Done: road heights.
 11. Done: grass squares.
 12. Done: road types `sand` and `wet`.
 13. Done: warnings for a road at the garage that is not at height 0, and for a sharp hill top.
 14. Done: 3D view.
+15. Done: one map from straight above on a white board, in place of the flat map and the 3D view.
 
 ## Build order of the whole project (proposal)
 

@@ -2,20 +2,22 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { BatchedMesh, Box3, Color, InstancedMesh, LOD, Material, Matrix4, Mesh, MeshLambertMaterial, Object3D, Quaternion, Raycaster, ShaderLib, Vector3 } from 'three'
+import { BatchedMesh, Box3, BufferAttribute, Color, CustomBlending, InstancedMesh, Material, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, Object3D, OneFactor, OneMinusSrcAlphaFactor, Quaternion, Raycaster, ShaderMaterial, SrcAlphaFactor, SRGBColorSpace, Vector3 } from 'three'
 import type { BufferGeometry, Scene } from 'three'
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { bridgesOf } from '../src/bridges.ts'
-import { lineOf } from '../src/curve.ts'
-import type { Point } from '../src/curve.ts'
 import type { Found } from '../src/items.ts'
-import type { Grass, GrassSquare, MapFile, Road } from '../src/map-file.ts'
+import type { GrassSquare, MapFile, Road } from '../src/map-file.ts'
 import { loadModels } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
 import { seenAt } from '../src/pick.ts'
+import type { Loaded } from '../src/picture-store.ts'
+import { toWorld } from '../src/picture.ts'
+import type { Place, Size } from '../src/picture.ts'
 import { plant } from '../src/plant.ts'
 import { topAt } from '../src/road-shape.ts'
-import { bladesOf, createGrass, cutsOf } from '../src/scene-grass.ts'
-import { buildScene } from '../src/scene.ts'
+import { buildScene, landOf } from '../src/scene.ts'
 import type { MapScene } from '../src/scene.ts'
 import { placesOf } from '../src/walls.ts'
 
@@ -220,134 +222,25 @@ test('a hole is turned as the map has it', () => {
   })
 })
 
-test('blades have no ground part and know their foot', () => {
-  const plate = models.plates.get('Grass_Field_High_A')
-  assert.ok(plate?.index)
-  const blades = bladesOf(plate)
-  assert.equal(bladesOf(plate), blades)
-  assert.deepEqual(Object.keys(blades.attributes).sort(), ['color', 'foot', 'position'])
-  assert.ok(blades.index)
-  assert.equal(blades.index.count / 3, 2673 - 32)
-  assert.equal(plate.index.count / 3, 2673)
-  const foot = blades.getAttribute('foot')
-  for (let i = 0; i < foot.count; i++) assert.ok(Math.abs(foot.getX(i)) < 2.4 && Math.abs(foot.getY(i)) < 2.4)
-  const footAt = (geometry: BufferGeometry, corner: number) => `${geometry.getAttribute('foot').getX(corner)} ${geometry.getAttribute('foot').getY(corner)}`
-  for (let i = 0; i < blades.index.count; i += 3) assert.equal(new Set([0, 1, 2].map((k) => footAt(blades, blades.index?.getX(i + k) ?? 0))).size, 1)
-})
-
-test('a loose seed head stands on the foot of its stem', () => {
-  const plate = models.plates.get('Grass_Plate_Mix_B')
-  assert.ok(plate)
-  const blades = bladesOf(plate)
-  assert.ok(blades.index)
-  const lowest = new Map<string, number>()
-  for (const corner of blades.index.array) {
-    const key = `${blades.getAttribute('foot').getX(corner)} ${blades.getAttribute('foot').getY(corner)}`
-    lowest.set(key, Math.min(lowest.get(key) ?? Infinity, blades.getAttribute('position').getY(corner)))
-  }
-  for (const [key, low] of lowest) assert.ok(low < 0.3, `nothing near the ground at ${key}: ${low}`)
-})
-
-test('blades on the road are cut', () => {
-  const roads = [{ half: 5.3, line: lineOf([[-20, 0], [20, 0]]) }]
-  const [first, second] = cutsOf([2, 2], roads)
-  near(first[0], 0)
-  near(Math.abs(first[1]), 1)
-  near(first[2], 0)
-  near(first[3], 5.7)
-  assert.equal(second[3], 0)
-  const outside: Point[] = [[2, 30], [30, 2]]
-  for (const middle of outside) assert.deepEqual(cutsOf(middle, roads).map((cut) => cut[3]), [0, 0])
-})
-
-test('a cut is the line of its road, whichever way its points go', () => {
-  // The road goes 50 m from (10, 30), 0.6 along X and 0.8 along Z: (22, 50) is 2.4 m beside its middle line
-  const ends: Point[] = [[10, 30], [40, 70]]
-  for (const points of [ends, ends.toReversed()]) {
-    const [[nx, nz, offset, reach]] = cutsOf([22, 50], [{ half: 5.3, line: lineOf(points) }])
-    near(Math.hypot(nx, nz), 1)
-    near(Math.abs(nx * 22 + nz * 50 - offset), 2.4)
-    // On the middle line, 15 m from (10, 30)
-    near(Math.abs(nx * 19 + nz * 42 - offset), 0)
-    near(reach, 5.7)
-  }
-})
-
-test('the two nearest road edges cut a square', () => {
-  const along = (z: number, half: number) => ({ half, line: lineOf([[-20, z], [20, z]]) })
-  const reaches = cutsOf([0, 0], [along(8, 5.3), along(-4, 1.5), along(3, 2)]).map((cut) => cut[3])
-  assert.deepEqual(reaches, [2.4, 1.9])
-})
-
-function grassOf(grass: readonly Grass[], roads: readonly Road[]): Object3D {
-  const { root, update } = createGrass(models.plates)
-  update(grass, roads)
-  return root
-}
-
-test('grass squares are in pieces of 32 m with a near, a far and no shape', () => {
-  const grass = grassOf([{ asset: 'Grass_Field_High_A', plates: [[0, 0, 1], [7, 7, 0], [-1, 0, 0]] }, { asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0]] }], [road('r', [[-100, 2], [100, 2]])])
-  grass.updateMatrixWorld(true)
-  const pieces = grass.children.map((piece) => {
-    if (!(piece instanceof LOD)) throw new Error('not a LOD')
-    return { at: piece.position.toArray(), levels: piece.levels.map(({ distance }) => distance), shapes: piece.levels.map(({ object }) => object) }
-  })
-  assert.deepEqual(pieces.map(({ at, levels }) => ({ at, levels })), [
-    { at: [16, 0, 16], levels: [0, 45, 200] },
-    { at: [-16, 0, 16], levels: [0, 45, 200] },
-    { at: [16, 0, 16], levels: [0, 200] },
-  ])
-  const [close, far, nothing] = pieces[0].shapes
-  assert.equal(nothing.children.length, 0)
-  assert.ok(!(nothing instanceof Mesh))
-  assert.ok(close instanceof InstancedMesh && far instanceof InstancedMesh)
-  assert.ok(far.geometry.getAttribute('position').count < close.geometry.getAttribute('position').count)
-  for (const mesh of [close, far]) {
-    assert.equal(mesh.count, 2)
-    const { at, ahead } = instanceOf(mesh, 0)
-    assert.deepEqual(at.add(new Vector3(16, 0, 16)).toArray(), [2, 0, 2])
-    near(ahead.z, -1)
-    assert.equal(mesh.geometry.getAttribute('cutA').getW(0), Math.fround(5.7))
-    assert.equal(mesh.geometry.getAttribute('cutA').getW(1), 0)
-    assert.equal(mesh.geometry.getAttribute('cutB').getW(0), 0)
-  }
-})
-
-test('far away a mixed field is the low field', () => {
-  const [piece] = grassOf([{ asset: 'Grass_Field_Mix_A', plates: [[0, 0, 0]] }], []).children
-  assert.ok(piece instanceof LOD)
-  const far = piece.levels[1].object
-  assert.ok(far instanceof Mesh)
-  assert.equal(far.geometry.getAttribute('position'), models.plates.get('Grass_Field_Low_Far')?.getAttribute('position'))
-})
-
 test('the ground of a grass square has its middle at 4 times column and row, plus 2', () => {
   const ground = meshOf(build(mapOf({ grass: [{ asset: 'Grass_Plate_Low_A', plates: [[10, -3, 0]] }] })).scene, 'grass-ground')
   assert.ok(ground instanceof InstancedMesh)
   assert.deepEqual(instanceOf(ground, 0).at.toArray(), [42, 0, -10])
 })
 
-test('a road that only clips the corner square of a piece cuts it', () => {
-  const grass = grassOf([{ asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0], [7, 7, 0]] }], [road('r', [[-1.5, -100], [-1.5, 100]], { width: 2 })])
-  const mesh = grass.getObjectByProperty('isInstancedMesh', true)
-  assert.ok(mesh instanceof InstancedMesh)
-  assert.deepEqual([0, 1].map((i) => mesh.geometry.getAttribute('cutA').getW(i)), [Math.fround(1.4), 0])
-})
-
-test('the blade shader changes parts that the lambert shader has', () => {
-  const { vertexShader, fragmentShader } = ShaderLib.lambert
-  assert.ok(vertexShader.includes('#include <common>') && vertexShader.includes('#include <begin_vertex>'))
-  assert.ok(fragmentShader.includes('#include <normal_fragment_begin>'))
-  const grass = grassOf([{ asset: 'Grass_Plate_High_A', plates: [[0, 0, 0]] }], [])
-  const mesh = grass.getObjectByProperty('isInstancedMesh', true)
-  assert.ok(mesh instanceof Mesh)
-  const material = materialOf(mesh)
-  assert.ok(material instanceof MeshLambertMaterial && material.flatShading)
-  const shader = { vertexShader, fragmentShader, uniforms: {} }
-  Reflect.apply(material.onBeforeCompile, material, [shader])
-  assert.match(shader.vertexShader, /attribute vec4 cutA;\nattribute vec4 cutB;\nattribute vec2 foot;/)
-  assert.match(shader.vertexShader, /#include <begin_vertex>\n[^]*transformed = vec3\(foot\.x/)
-  assert.match(shader.fragmentShader, /#include <normal_fragment_begin>\nnormal = normalize\(mix\(/)
+test('painted grass is one flat colour for each kind, with no light on it', () => {
+  const kinds: [string, string][] = [
+    ['Grass_Field_High_A', '8fc05a'], ['Grass_Plate_High_A', '8fc05a'], ['Grass_Field_Mix_A', 'a9cf72'], ['Grass_Plate_Mix_A', 'a9cf72'],
+    ['Grass_Field_Low_A', 'c3dd92'], ['Grass_Plate_Low_A', 'c3dd92'], ['Grass_Nothing', 'c3dd92'],
+  ]
+  const { scene } = build(mapOf({ grass: kinds.map(([asset], i) => ({ asset, plates: [[i, 0, 0]] })) }))
+  const ground = meshOf(scene, 'grass-ground')
+  assert.ok(ground instanceof InstancedMesh)
+  const material = materialOf(ground)
+  // White, so that the colour of each square is the colour on the screen
+  assert.ok(material instanceof MeshBasicMaterial && material.color.getHexString() === 'ffffff')
+  const colour = new Color()
+  assert.deepEqual(kinds.map((_, i) => (ground.getColorAt(i, colour), colour.getHexString())), kinds.map(([, hex]) => hex))
 })
 
 test('the house only without gates, a frame for each gate', () => {
@@ -358,6 +251,8 @@ test('the house only without gates, a frame for each gate', () => {
   const boxOf = (name: string) => {
     const frame = scene.getObjectByName(name)
     assert.ok(frame)
+    // The arrow reaches out past the posts: it has its own tests
+    frame.getObjectByName('arrow')?.removeFromParent()
     const { min, max } = new Box3().setFromObject(frame)
     return [...min.toArray(), ...max.toArray()]
   }
@@ -370,7 +265,7 @@ test('an empty map has a ground and a house', (t) => {
   const { scene } = build(mapOf())
   assert.equal(errors.mock.callCount(), 0)
   for (const name of ['ground', 'depth', 'home', 'House_Drive']) assert.ok(scene.getObjectByName(name), name)
-  for (const name of ['things', 'grass', 'grass-ground']) assert.equal(scene.getObjectByName(name), undefined, name)
+  for (const name of ['things', 'grass-ground']) assert.equal(scene.getObjectByName(name), undefined, name)
   // The floor of the garage is 0.1 mm below 0 in the model: it has to stay above the invisible ground
   const home = scene.getObjectByName('home')
   assert.ok(home && home.position.y - 0.0001 > meshOf(scene, 'depth').position.y)
@@ -442,7 +337,7 @@ test('dispose frees everything', () => {
     for (const geometry of geometries) watch((on) => geometry.addEventListener('dispose', on))
     for (const material of materials) watch((on) => material.addEventListener('dispose', on))
     for (const mesh of meshes) watch((on) => mesh.addEventListener('dispose', on))
-    assert.ok(meshes.size >= 5 && freed.length > 20)
+    assert.ok(meshes.size >= 2 && freed.length >= 20)
     dispose()
     assert.deepEqual(freed, freed.map(() => 1))
   }
@@ -467,11 +362,11 @@ function shapeOf(geometry: BufferGeometry, from = 0, count = geometry.index?.cou
 const lookOf = (material: Material) => `${material.polygonOffset ? material.polygonOffsetUnits : '-'} ${'color' in material && material.color instanceof Color ? material.color.getHexString() : '-'}`
 
 function instancesOf(mesh: InstancedMesh): string {
-  const matrix = new Matrix4()
-  const cuts = ['cutA', 'cutB'].filter((name) => mesh.geometry.hasAttribute(name)).map((name) => mesh.geometry.getAttribute(name))
+  const matrix = new Matrix4(), colour = new Color()
   return Array.from({ length: mesh.count }, (_, i) => {
     mesh.getMatrixAt(i, matrix)
-    return `${round(matrix.premultiply(mesh.matrixWorld).elements)} ${round(cuts.flatMap((cut) => [cut.getX(i), cut.getY(i), cut.getZ(i), cut.getW(i)]))}`
+    if (mesh.instanceColor) mesh.getColorAt(i, colour)
+    return `${round(matrix.premultiply(mesh.matrixWorld).elements)} ${colour.getHexString()}`
   }).sort().join(';')
 }
 
@@ -505,12 +400,10 @@ function contentOf(scene: Scene, thingAt?: MapScene['thingAt']): string[] {
   scene.updateMatrixWorld(true)
   const lines: string[] = []
   scene.traverseVisible((object) => {
-    if (object instanceof LOD) lines.push(`lod ${round(object.matrixWorld.elements)} ${object.levels.map(({ distance }) => distance)}`)
     if (object instanceof BatchedMesh) lines.push(...batchedOf(object, thingAt))
     else if (object instanceof Mesh) {
-      const level = object.parent instanceof LOD ? object.parent.levels.find((found) => found.object === object)?.distance : ''
       const where = object instanceof InstancedMesh ? instancesOf(object) : round(object.matrixWorld.elements)
-      lines.push(`${object.parent?.name}/${object.name} ${level} ${object.renderOrder} ${lookOf(materialOf(object))} ${shapeOf(object.geometry)} ${where}`)
+      lines.push(`${object.parent?.name}/${object.name} ${object.renderOrder} ${lookOf(materialOf(object))} ${shapeOf(object.geometry)} ${where}`)
     }
   })
   return lines.sort()
@@ -582,23 +475,6 @@ test('a road point that moved, with its bridge, holes and grass', () => {
   same(base, { ...base, roads: [{ ...roads.low, points: [[-200, -30], [200, -30]] }, roads.over, roads.hill] })
 })
 
-test('while a thing is held the grass keeps the cut of the roads; after that the cut follows', () => {
-  const moved = { ...base, roads: [road('low', [[-200, -30], [200, -30]]), roads.over, roads.hill] }
-  const { bridges } = bridgesOf(moved.roads)
-  const kept = build(base)
-  const pieces = () => [...(kept.scene.getObjectByName('grass')?.children ?? [])]
-  const cut = pieces()
-  kept.update(moved, bridges, true)
-  assert.equal(pieces().length, cut.length)
-  assert.ok(pieces().every((piece, i) => piece === cut[i]))
-  kept.update(moved, bridges)
-  assert.deepEqual(seen(kept), seen(build(moved)))
-  // A grass stroke holds too: its squares are seen at once
-  const painted = { ...moved, grass: [grassLists.high] }
-  kept.update(painted, bridges, true)
-  assert.deepEqual(seen(kept), seen(build(painted)))
-})
-
 test('a road over the others instead of under', () => {
   same(base, { ...base, roads: [roads.over, roads.low, roads.hill] })
 })
@@ -640,7 +516,7 @@ test('grass painted, erased, and of another kind', () => {
   same(base, { ...base, grass: [high, { ...low, plates: low.plates.slice(5) }] })
   same(base, { ...base, grass: [low] })
   same(base, bare)
-  same(base, { ...base, grass: [{ asset: 'Grass_Plate_High_A', plates: high.plates }, low] })
+  same(base, { ...base, grass: [{ asset: 'Grass_Plate_Mix_A', plates: high.plates }, low] })
   same(base, { ...base, grass: [{ asset: 'Grass_Nothing', plates: high.plates.slice(0, 3) }, { ...high, plates: high.plates.slice(3) }, low] })
 })
 
@@ -720,23 +596,7 @@ test('what leaves the scene is freed, and nothing else', () => {
   }, bridgesOf(base.roads).bridges)
   const after = owned()
   for (const part of before.keys()) assert.equal(freed.get(part) ?? 0, after.has(part) ? 0 : 1)
-  assert.ok(freed.size >= 8)
-})
-
-test('the grass far from a changed road is not made again', () => {
-  const { root, update } = createGrass(models.plates)
-  const plates: GrassSquare[] = [[0, 1, 0], [40, 1, 0]]
-  const paint = (points: Road['points']) => update([{ asset: 'Grass_Plate_Low_A', plates: [...plates] }], [road('r', points)])
-  paint([[-10, 2], [20, 2]])
-  const [close, far] = root.children
-  // A height does not move the cut
-  paint([[-10, 2, 3], [20, 2]])
-  assert.equal(root.children[0], close)
-  assert.equal(root.children[1], far)
-  paint([[-10, 3], [20, 3]])
-  assert.equal(root.children.length, 2)
-  assert.ok(root.children.includes(far))
-  assert.ok(!root.children.includes(close))
+  assert.ok(freed.size >= 5)
 })
 
 test('an instance knows its thing', () => {
@@ -846,4 +706,388 @@ test('the thing at the mouse is not picked and is freed with the scene', () => {
   assert.ok(freed.size)
   // The hole and the old beam were freed when the next one came, the rest is freed now: each part once
   for (const times of freed.values()) assert.equal(times, 1)
+})
+
+// -- The arrow of a gate --
+
+function arrowOf(scene: Scene, id: string): Mesh {
+  const found = scene.getObjectByName(`gate:${id}`)?.getObjectByName('arrow')
+  assert.ok(found instanceof Mesh, `no arrow on gate ${id}`)
+  return found
+}
+
+/** The corners of the arrow of a gate, in metres ahead of the middle of the gate and to its side. */
+function arrowAt(scene: Scene, { id, x, z, turn }: { id: string; x: number; z: number; turn: number }) {
+  scene.updateMatrixWorld(true)
+  const [dx, dz] = [Math.cos(turn), -Math.sin(turn)]
+  return cornersOf(arrowOf(scene, id)).map((corner) => ({ along: (corner.x - x) * dx + (corner.z - z) * dz, across: (corner.z - z) * dx - (corner.x - x) * dz, y: corner.y }))
+}
+
+const longOf = (corners: readonly { along: number }[]) => Math.max(...corners.map(({ along }) => along)) - Math.min(...corners.map(({ along }) => along))
+
+test('each gate has a flat arrow in its middle that points the way of riding', () => {
+  const gates = [{ id: 'g1', x: 50, z: 20, height: 0, turn: 0, width: 10 }, { id: 'g2', x: -50, z: 0, height: 2, turn: 2.5, width: 8 }]
+  const { scene } = build(mapOf({ gates }))
+  for (const gate of gates) {
+    const corners = arrowAt(scene, gate)
+    for (const { y } of corners) near(y, gate.height)
+    const tip = Math.max(...corners.map(({ along }) => along))
+    for (const { across } of corners.filter(({ along }) => along > tip - 0.01)) near(across, 0)
+    const wide = Math.max(...corners.map(({ across }) => Math.abs(across)))
+    const barbs = corners.filter(({ across }) => Math.abs(across) > wide - 0.01)
+    assert.ok(barbs.length && barbs.every(({ along }) => along > 0), 'the head is ahead of the middle')
+  }
+})
+
+test('the arrow of a gate is seen over all of the map: one colour with a white rim', () => {
+  const roads = [road('low', [[-200, 0], [200, 0]]), road('high', [[0, -200], [0, 200]])]
+  const { scene } = build(mapOf({ roads, gates: [{ id: 'g', x: 0, z: 0, height: 0, turn: 0, width: 10 }] }))
+  const arrow = arrowOf(scene, 'g')
+  const material = materialOf(arrow)
+  assert.deepEqual([material.transparent, material.depthTest, material.depthWrite, material.vertexColors], [false, false, false, true])
+  assert.ok(arrow.renderOrder > meshOf(scene, 'road:high:raised').renderOrder)
+  const colour = arrow.geometry.getAttribute('color')
+  // In the order that it is painted: the rim under the arrow
+  const used = new Set(Array.from({ length: colour.count }, (_, i) => new Color(colour.getX(i), colour.getY(i), colour.getZ(i)).getHexString()))
+  assert.deepEqual([...used], ['ffffff', '7b1fa2'])
+})
+
+test('the arrow of a gate is at least 24 pixels long at each zoom, also on the gate at the mouse', () => {
+  const gate = { id: 'g', x: 0, z: 0, height: 0, turn: 0, width: 10 }
+  const { scene, fit, ghost } = build(mapOf({ gates: [gate] }))
+  fit(45)
+  near(longOf(arrowAt(scene, gate)), 4.65)
+  fit(2.25)
+  const far = longOf(arrowAt(scene, gate))
+  assert.ok(far * 2.25 >= 24 && far * 2.25 < 32, `${far * 2.25} pixels`)
+  // A gate that comes after the zoom has the same size
+  ghost({ kind: 'gate', index: 1, value: { ...gate, id: 'next', x: 30 } })
+  const shown = ghostOf(scene).filter(({ name }) => name === 'arrow')
+  assert.equal(shown.length, 1)
+  near(new Box3().setFromObject(shown[0]).getSize(new Vector3()).x, far)
+})
+
+test('a click on the arrow of a gate or on an edge of a raised road finds what is under it', (t) => {
+  const errors = t.mock.method(console, 'error')
+  const gate = { id: 'g', x: 0, z: 0, height: 0, turn: 0, width: 10 }
+  const scene = build(mapOf({ roads: [road('r', [[-40, 0], [40, 0]]), road('up', [[-40, -50, 4], [40, -50, 4]])], gates: [gate, { ...gate, id: 'alone', z: 50 }] }))
+  const down = (x: number, z: number) => seenAt(scene, new Raycaster(new Vector3(x, 100, z), new Vector3(0, -1, 0)))?.selection
+  // The tail of the arrow, clear of the posts and the beam
+  assert.deepEqual(down(-1.5, 0), { road: 'r' })
+  assert.equal(down(-1.5, 50), undefined)
+  assert.deepEqual(down(0, 0), { item: 'g' })
+  // Just outside the road, on its edge line
+  assert.deepEqual(down(10, -50), { road: 'up' })
+  assert.equal(down(10, -55.34), undefined)
+  assert.equal(errors.mock.callCount(), 0)
+})
+
+// -- The edges of raised roads --
+
+/** The straight pieces of the edge lines of a road, with their colour. */
+function edgesIn(scene: Scene, id: string) {
+  const { attributes } = meshOf(scene, `edges:${id}`).geometry
+  const at = (name: string, i: number) => new Vector3().fromBufferAttribute(attributes[name], i)
+  return Array.from({ length: attributes.instanceStart.count }, (_, i) => {
+    const colour = at('instanceColorStart', i)
+    return { a: at('instanceStart', i), b: at('instanceEnd', i), colour: new Color(colour.x, colour.y, colour.z).getHexString() }
+  })
+}
+
+const LEVEL = '141518', SLOPE = '8d939c'
+
+test('a raised part of a road has an edge on both sides: dark where it is level, light where it climbs', () => {
+  const hill = road('r', [[0, 0], [40, 0, 5], [80, 0, 5], [120, 0]])
+  const { scene } = build(mapOf({ roads: [hill, road('flat', [[0, 50], [100, 50]])] }))
+  assert.equal(scene.getObjectByName('edges:flat'), undefined)
+  const pieces = edgesIn(scene, 'r')
+  for (const side of [-5.3, 5.3]) {
+    const own = pieces.filter(({ a }) => Math.abs(a.z - side) < 1e-3)
+    // From one foot of the hill to the other, without a gap
+    near(Math.min(...own.map(({ a }) => a.x)), 0, 0.01)
+    near(Math.max(...own.map(({ b }) => b.x)), 120, 0.01)
+    for (let i = 1; i < own.length; i++) near(own[i].a.x, own[i - 1].b.x)
+  }
+  for (const { a, b, colour } of pieces) {
+    near(a.y, topAt(hill, [], a.x) + 0.05, 0.001)
+    assert.equal(colour, a.x > 39.5 && b.x < 80.5 ? LEVEL : SLOPE, `${a.x}`)
+  }
+  const line = meshOf(scene, 'edges:r')
+  assert.ok(line instanceof LineSegments2 && line.material instanceof LineMaterial)
+  // A higher road covers them
+  assert.deepEqual([line.material.transparent, line.material.depthTest, line.material.linewidth], [false, true, 2])
+  // The decks are pulled to the camera, more the steeper they are: without the same pull a ramp hides half of its edge
+  const deck = meshOf(scene, 'road:r:raised').material
+  assert.ok(deck instanceof MeshLambertMaterial)
+  assert.deepEqual([line.material.polygonOffset, line.material.polygonOffsetFactor], [true, deck.polygonOffsetFactor])
+  // And they are painted after the decks, which would else paint over them
+  assert.ok(line.renderOrder > meshOf(scene, 'road:r:raised').renderOrder)
+})
+
+test('a bridge has edges from foot to foot, and they go with it', () => {
+  const low = road('low', [[-200, 0], [200, 0]]), high = road('high', [[0, -200], [0, 200]])
+  const { scene, update } = build(mapOf({ roads: [low, high] }))
+  assert.equal(scene.getObjectByName('edges:low'), undefined)
+  const [{ from, to, ramp }] = bridgesOf([low, high]).bridges
+  const pieces = edgesIn(scene, 'high')
+  near(Math.min(...pieces.map(({ a }) => a.z)), from - ramp - 200, 1)
+  near(Math.max(...pieces.map(({ b }) => b.z)), to + ramp - 200, 1)
+  for (const { a, b, colour } of pieces) assert.equal(colour, a.z > from - 200.001 && b.z < to - 199.999 ? LEVEL : SLOPE, `${a.z}`)
+  let freed = 0
+  meshOf(scene, 'edges:high').geometry.addEventListener('dispose', () => freed++)
+  update(mapOf({ roads: [low] }), [])
+  assert.equal(scene.getObjectByName('edges:high'), undefined)
+  assert.equal(freed, 1)
+})
+
+// -- The board --
+
+const BASE_LAND = { minX: -200, maxX: 200, minZ: -200, maxZ: 200 }
+const rockAt = (id: string, x: number, z: number, patch: { turn?: number; scale?: number; asset?: string } = {}) => ({ id, asset: 'Rock_Single_A', x, z, turn: 0, scale: 1, seed: 0, ...patch })
+
+test('the land is the base square, and larger around far things', () => {
+  assert.deepEqual(landOf(mapOf()), BASE_LAND)
+  assert.deepEqual(landOf(mapOf({ objects: [rockAt('a', 0, 0), rockAt('b', 400, 0)] })), { ...BASE_LAND, maxX: 480 })
+  const far: [Partial<MapFile>, number, number][] = [
+    [{ roads: [road('r', [[0, 0], [0, 500]])] }, 0, 500],
+    [{ roads: [road('one', [[-600, 0]])] }, -600, 0],
+    [{ walls: [{ id: 'w', asset: 'Wall_Soil', x: -400, z: 0, turn: 0, pieces: ['Straight_A'] }] }, -400, 0],
+    [{ gates: [{ id: 'g', x: 0, z: -300, height: 0, turn: 0, width: 10 }] }, 0, -300],
+    [{ holes: [{ id: 'h', asset: 'Road_Pothole', x: 300, z: 0, turn: 0 }] }, 300, 0],
+    [{ grass: [{ asset: 'Grass_Plate_Low_A', plates: [[100, -100, 0]] }] }, 404, -400],
+  ]
+  for (const [patch, x, z] of far) {
+    const { minX, maxX, minZ, maxZ } = landOf(mapOf(patch))
+    assert.ok(minX <= x - 80 && maxX >= x + 80 && minZ <= z - 80 && maxZ >= z + 80, `${x} ${z}: ${[minX, maxX, minZ, maxZ]}`)
+    assert.ok(minX <= -200 && maxX >= 200 && minZ <= -200 && maxZ >= 200)
+  }
+  // A road without points is in an opened file
+  assert.deepEqual(landOf(mapOf({ roads: [road('none', [])] })), BASE_LAND)
+})
+
+const extentOf = (mesh: Mesh) => new Box3().setFromBufferAttribute(new BufferAttribute(new Float32Array(mesh.geometry.getAttribute('position').array), 3))
+
+test('the board, the depth plane and the edge are as large as the land, also after a change', () => {
+  const far = mapOf({ objects: [rockAt('a', 400, -300)] })
+  const { scene, update } = build(mapOf())
+  for (const map of [mapOf(), far, mapOf()]) {
+    update(map, [])
+    const { minX, maxX, minZ, maxZ } = landOf(map)
+    for (const name of ['ground', 'depth']) {
+      const { min, max } = extentOf(meshOf(scene, name))
+      ;[min.x, max.x, min.y, max.y, min.z, max.z].forEach((value, i) => near(value, [minX, maxX, 0, 0, minZ, maxZ][i]))
+    }
+    // The edge is painted at these places
+    const { low, high } = boardOf(scene).uniforms
+    assert.deepEqual([...low.value.toArray(), ...high.value.toArray()], [minX, minZ, maxX, maxZ])
+  }
+})
+
+test('the land stays drawable when an opened file has a wrong width', () => {
+  // The widest that the check of a file allows is 50, the least is 0
+  for (const [width, used] of [[1e39, 50], [-1e39, 0]]) {
+    const map = mapOf({ gates: [{ id: 'g', x: 400, z: 0, height: 0, turn: 0, width }], roads: [road('r', [[0, 0], [0, 500]], { width })] })
+    assert.deepEqual(landOf(map), { ...BASE_LAND, maxX: 480 + used / 2, maxZ: 580 + used / 2 })
+    const { scene } = build(map)
+    for (const name of ['ground', 'depth']) {
+      const { min, max } = extentOf(meshOf(scene, name))
+      assert.ok([...min.toArray(), ...max.toArray()].every(Number.isFinite), name)
+    }
+  }
+})
+
+test('the board that a larger land replaces is freed', () => {
+  const { scene, update } = build(mapOf())
+  const ground = meshOf(scene, 'ground').geometry
+  let freed = 0
+  ground.addEventListener('dispose', () => freed++)
+  update(mapOf({ objects: [rockAt('a', 400, 0)] }), [])
+  assert.equal(freed, 1)
+  assert.equal(meshOf(scene, 'ground').geometry, meshOf(scene, 'depth').geometry)
+})
+
+function boardOf(scene: Scene): ShaderMaterial {
+  const material = materialOf(meshOf(scene, 'ground'))
+  assert.ok(material instanceof ShaderMaterial)
+  return material
+}
+
+test('the board is flat paper with dots and an edge on a plain ground, and nothing has a shadow', () => {
+  const { scene } = build(mapOf({ objects: [rockAt('o', 10, 20)] }))
+  const material = boardOf(scene)
+  for (const [name, colour] of [['paper', 'fdfefb'], ['dots', 'c9d3c6'], ['edge', '9fb0a3'], ['angle', '1f5c46']]) assert.equal(material.uniforms[name].value.getHexString(), colour, name)
+  assert.deepEqual([material.transparent, material.depthTest, material.depthWrite], [false, false, false])
+  assert.ok(scene.background instanceof Color)
+  assert.equal(scene.background.getHexString(), 'eef1ea')
+  for (const name of ['shadows', 'land', 'grass']) assert.equal(scene.getObjectByName(name), undefined, name)
+})
+
+test('the dots are whole steps of metres apart, at least 24 pixels', () => {
+  const { scene, fit } = build(mapOf())
+  const { uniforms } = boardOf(scene)
+  // Pixels for a metre with 20, 100, 400 and 4,000 m from top to bottom of 900 pixels
+  for (const [pixels, apart] of [[45, 1], [9, 5], [2.25, 20], [0.225, 200]]) {
+    fit(pixels)
+    assert.equal(uniforms.apart.value, apart, `${pixels}`)
+    assert.equal(uniforms.pixel.value, 1 / pixels)
+  }
+})
+
+test('a ray from above finds the same things as before, never the board', () => {
+  const scene = build(mapOf({
+    roads: [road('r', [[-40, -50], [40, -50]])],
+    objects: [rockAt('o', 30, 40)],
+    holes: [{ id: 'h', asset: 'Road_Pothole', x: 0, z: -50, turn: 0 }],
+    gates: [{ id: 'g', x: -40, z: 30, height: 0, turn: 0, width: 10 }],
+  }))
+  const above = (x: number, z: number, y = 0) => seenAt(scene, new Raycaster(new Vector3(x, 40, z + 0.1), new Vector3(x, y, z).sub(new Vector3(x, 40, z + 0.1)).normalize()))?.selection
+  assert.deepEqual(above(30, 40), { item: 'o' })
+  assert.deepEqual(above(20, -50), { road: 'r' })
+  assert.deepEqual(above(0, -50), { item: 'h' })
+  assert.deepEqual(above(-40, 35, 5), { item: 'g' })
+  // Just past the rock
+  assert.equal(above(31.2, 39), undefined)
+  // On a dot of the board, on its edge and outside it
+  assert.equal(above(0, 0), undefined)
+  assert.equal(above(-200, -200), undefined)
+  assert.equal(above(-600, 600), undefined)
+})
+
+// -- The screenshot --
+
+const IMAGE = { width: 400, height: 200 }
+const loadedOf = (patch: Partial<Place> = {}, more: Partial<Loaded<Size>> = {}): Loaded<Size> => {
+  const place = { x: 0, z: 0, scale: 0.5, turn: 0, ...patch }
+  return { image: IMAGE, place, first: place, opacity: 0.6, shown: true, ...more }
+}
+
+function pictureOf(scene: Scene) {
+  const mesh = meshOf(scene, 'picture')
+  const material = materialOf(mesh)
+  assert.ok(material instanceof MeshBasicMaterial && material.map)
+  return { mesh, material, texture: material.map }
+}
+
+test('the screenshot lies on the ground with each corner of the image at its place', () => {
+  const { scene, picture } = build(mapOf())
+  assert.equal(scene.getObjectByName('picture'), undefined)
+  for (const place of [{ x: 0, z: 0, scale: 0.5, turn: 0 }, { x: 30, z: -20, scale: 0.25, turn: 0.7 }, { x: -5, z: 8, scale: 2, turn: -2.5 }]) {
+    picture(loadedOf(place))
+    scene.updateMatrixWorld(true)
+    const { mesh, texture } = pictureOf(scene)
+    const uv = mesh.geometry.getAttribute('uv')
+    // An ImageBitmap cannot be flipped, so v = 0 is the first row of the image
+    assert.equal(texture.flipY, false)
+    const seen = cornersOf(mesh).map((corner, i) => {
+      const [x, z] = toWorld(place, IMAGE, [uv.getX(i) * IMAGE.width, uv.getY(i) * IMAGE.height])
+      near(corner.x, x)
+      near(corner.y, 0)
+      near(corner.z, z)
+      return `${uv.getX(i)} ${uv.getY(i)}`
+    })
+    assert.deepEqual(seen.sort(), ['0 0', '0 1', '1 0', '1 1'])
+  }
+})
+
+// Three.js sets no flip for an ImageBitmap. One that is too big for the card is drawn small into a canvas, which takes the flip of the texture before it
+test('the screenshot is drawn with no flip, also after other textures', () => {
+  const { scene, picture } = build(mapOf())
+  picture(loadedOf())
+  const { mesh } = pictureOf(scene)
+  const set: unknown[] = []
+  const renderer = { getContext: () => ({ UNPACK_FLIP_Y_WEBGL: 37440 }), state: { pixelStorei: (...values: unknown[]) => set.push(values) } }
+  Reflect.apply(mesh.onBeforeRender, mesh, [renderer])
+  assert.deepEqual(set, [[37440, false]])
+})
+
+test('the screenshot is half clear, over the ground and under all that is painted on it', () => {
+  const { scene, picture } = build(mapOf({ roads: [road('r', [[-20, 0], [20, 0]])], grass: [{ asset: 'Grass_Plate_Low_A', plates: [[0, 0, 0]] }] }))
+  picture(loadedOf({}, { opacity: 0.35 }))
+  const { mesh, material, texture } = pictureOf(scene)
+  assert.equal(material.opacity, 0.35)
+  assert.equal(texture.image, IMAGE)
+  assert.equal(texture.colorSpace, SRGBColorSpace)
+  assert.ok(texture.version > 0)
+  assert.deepEqual([material.transparent, material.blending, material.blendSrc, material.blendDst, material.blendSrcAlpha], [false, CustomBlending, SrcAlphaFactor, OneMinusSrcAlphaFactor, OneFactor])
+  assert.deepEqual([material.depthTest, material.depthWrite], [false, false])
+  const order = (name: string) => meshOf(scene, name).renderOrder
+  assert.ok(order('ground') < mesh.renderOrder)
+  for (const name of ['grass-ground', 'road:r:flat', 'depth']) assert.ok(mesh.renderOrder < order(name), name)
+})
+
+test('another place keeps the texture, another image gets a new one, and a hidden screenshot is gone', () => {
+  const { scene, picture } = build(mapOf())
+  let freed = 0
+  const watch = () => {
+    const { texture } = pictureOf(scene)
+    texture.addEventListener('dispose', () => freed++)
+    return texture
+  }
+  picture(loadedOf())
+  const first = watch()
+  picture(loadedOf({ x: 10, turn: 1 }, { opacity: 0.2 }))
+  assert.equal(pictureOf(scene).texture, first)
+  assert.deepEqual([pictureOf(scene).material.opacity, freed], [0.2, 0])
+
+  const image = { width: 100, height: 100 }
+  picture(loadedOf({}, { image }))
+  assert.equal(freed, 1)
+  assert.equal(watch().image, image)
+
+  picture(loadedOf({}, { image, shown: false }))
+  assert.deepEqual([scene.getObjectByName('picture'), freed], [undefined, 2])
+
+  picture(loadedOf())
+  watch()
+  picture(undefined)
+  assert.deepEqual([scene.getObjectByName('picture'), freed], [undefined, 3])
+})
+
+test('the land holds the shown screenshot with 80 m around it, also after a change of the map', () => {
+  const { scene, update, picture } = build(mapOf())
+  const sides = () => {
+    const { min, max } = extentOf(meshOf(scene, 'ground'))
+    return [min.x, max.x, min.z, max.z]
+  }
+  // 200 x 100 m around x 400, z -300
+  picture(loadedOf({ x: 400, z: -300 }))
+  assert.deepEqual(sides(), [-200, 580, -430, 200])
+  update(mapOf({ objects: [rockAt('a', -200, 0)] }), [])
+  assert.deepEqual(sides(), [-280, 580, -430, 200])
+  picture(loadedOf({ x: 400, z: -300 }, { shown: false }))
+  assert.deepEqual(sides(), [-280, 200, -200, 200])
+  picture(loadedOf({ x: 400, z: -300 }))
+  picture(undefined)
+  assert.deepEqual(sides(), [-280, 200, -200, 200])
+})
+
+test('a ray never finds the screenshot', () => {
+  const scene = build(mapOf({ roads: [road('r', [[-40, 0], [40, 0]])] }))
+  scene.picture(loadedOf())
+  const above = (x: number, z: number) => seenAt(scene, new Raycaster(new Vector3(x, 40, z), new Vector3(0, -1, 0)))?.selection
+  assert.deepEqual(above(10, 0), { road: 'r' })
+  assert.equal(above(10, 30), undefined)
+})
+
+test('dispose frees the screenshot', () => {
+  const { scene, picture, dispose } = build(mapOf())
+  picture(loadedOf())
+  const { mesh, material, texture } = pictureOf(scene)
+  const freed = [0, 0, 0]
+  mesh.geometry.addEventListener('dispose', () => freed[0]++)
+  material.addEventListener('dispose', () => freed[1]++)
+  texture.addEventListener('dispose', () => freed[2]++)
+  dispose()
+  assert.deepEqual(freed, [1, 1, 1])
+
+  // Also a screenshot that was hidden before
+  const other = build(mapOf())
+  other.picture(loadedOf())
+  const parts = pictureOf(other.scene)
+  let count = 0
+  parts.mesh.geometry.addEventListener('dispose', () => count++)
+  parts.material.addEventListener('dispose', () => count++)
+  other.picture(loadedOf({}, { shown: false }))
+  other.dispose()
+  assert.equal(count, 2)
 })

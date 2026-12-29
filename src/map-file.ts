@@ -37,7 +37,6 @@ export const LIMITS = {
 
 export const HOUSE: Box = { minX: 0.95, maxX: 15.05, minZ: 13.2, maxZ: 29.5 }
 export const KEEP_FREE: Box = { minX: 1, maxX: 15, minZ: 8, maxZ: 13.2 }
-export const PLAYER_START: Point = [7.6, 19.2]
 
 const AT_END = 1 // metres: a gate this near a road end must point the right way
 const MAX_SLOPE: Record<Road['surface'], number> = { asphalt: 12, dirt: 18, sand: 18, wet: 18 } // percent
@@ -220,7 +219,7 @@ export function roadUnder<T extends { half: number; line: RoadLine }>(at: Point,
 export const touchesGarage = (at: Point, radius: number): boolean => distanceToBox(at, KEEP_FREE) <= radius || distanceToBox(at, HOUSE) <= radius
 
 /** The road whose edge is nearest to the garage exit, and the sample there. */
-export function roadAtGarage<T extends { half: number; line: RoadLine }>(roads: readonly T[]): { road: T; sample: number } | undefined {
+function roadAtGarage<T extends { half: number; line: RoadLine }>(roads: readonly T[]): { road: T; sample: number } | undefined {
   const exitX = (KEEP_FREE.minX + KEEP_FREE.maxX) / 2
   let nearest: { road: T; sample: number; gap: number } | undefined
   for (const road of roads) {

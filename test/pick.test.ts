@@ -6,7 +6,7 @@ import { bridgesOf } from '../src/bridges.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
 import { loadModels } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
-import { heightOn, onLevel, seenAt } from '../src/pick.ts'
+import { onGround, seenAt } from '../src/pick.ts'
 import { buildScene } from '../src/scene.ts'
 import type { MapScene } from '../src/scene.ts'
 
@@ -33,7 +33,8 @@ test('a ray to the crown of a tree finds the tree, not the ground behind it', ()
   assert.deepEqual(seen(build(mapOf({ roads: [behind] })), eye, crown), { road: 'b' })
   const hit = seenAt(build(mapOf({ roads: [behind], objects: [tree] })), from(eye, crown))
   assert.deepEqual(hit?.selection, { item: 't' })
-  assert.ok(hit.y > 3)
+  // High on the crown: a place on the ground would be far behind the tree
+  assert.ok(hit.at[1] > -5.7, `${hit.at[1]}`)
 })
 
 test('a ray to a piece and to the end of a wall finds the wall', () => {
@@ -48,7 +49,6 @@ test('a ray to a raised road finds its place on the map', () => {
   assert.deepEqual(hit?.selection, { road: 'a:1' })
   near(hit.at[0], 3, 0.01)
   near(hit.at[1], 1, 0.01)
-  near(hit.y, 10, 0.05)
 })
 
 test('the lower road under a bridge, from the side; the upper road from above', () => {
@@ -59,7 +59,6 @@ test('the lower road under a bridge, from the side; the upper road from above', 
   const hit = seenAt(scene, from([30, 2, 1], [2, 0, 1]))
   assert.deepEqual(hit?.selection, { road: 'low' })
   near(hit.at[0], 2, 0.05)
-  near(hit.y, 0, 0.01)
   assert.deepEqual(seen(scene, [30, 2, 0], [5, 0, 0]), { item: 'h' })
   assert.deepEqual(above(scene, 1, 1), { road: 'high' })
   // The hole is 6 m behind the deck: too far to win
@@ -120,7 +119,7 @@ test('the red box of a hole with an unknown name is that hole', () => {
   assert.deepEqual(above(scene, 5, 5, 1), { item: 'h' })
 })
 
-test('grass, ground and sky are nothing', () => {
+test('grass and ground are nothing', () => {
   const scene = build(mapOf({ grass: [{ asset: 'Grass_Field_High_A', plates: [[0, 0, 0]] }, { asset: 'Grass_Nothing', plates: [[5, 5, 0]] }] }))
   assert.equal(above(scene, 2, 2), undefined)
   assert.equal(above(scene, 22, 22, 0.5), undefined)
@@ -143,25 +142,10 @@ test('after an update the ray finds the thing at its new place and not at the ol
   assert.deepEqual(look(0, 10, -10, 0, 0), none)
 })
 
-test('onLevel', () => {
-  const ray = (eye: Xyz, direction: Xyz) => new Ray(new Vector3(...eye), new Vector3(...direction).normalize())
-  const at = (y: number, eye: Xyz = [0, 10, 0], direction: Xyz = [1, -1, 0]) => onLevel(ray(eye, direction), y)?.map((value) => Math.round(value * 1000) / 1000)
-  assert.deepEqual(at(0), [10, 0])
-  assert.deepEqual(at(5), [5, 0])
-  assert.equal(at(20), undefined)
-  assert.equal(at(0, [0, 10, 0], [1, 1, 0]), undefined)
-  assert.equal(at(0, [0, 10, 0], [1, -0.01, 0]), undefined)
-  assert.ok(at(0, [0, 10, 0], [1, -0.03, 0]))
-  assert.deepEqual(at(0, [1985, 10, 0]), [1995, 0])
-  assert.equal(at(0, [1995, 10, 0]), undefined)
-  assert.equal(at(0, [0, 10, -1995], [0, -1, -1]), undefined)
-})
-
-test('heightOn', () => {
-  const height = (to: Xyz) => heightOn(from([0, 10, 20], to).ray, [0, 0])
-  near(height([0, 7, 0]) ?? NaN, 7, 1e-9)
-  near(height([3, 7, 0]) ?? NaN, 7, 0.2)
-  assert.equal(height([0, 0, 20]), undefined)
-  // The line is behind the camera
-  assert.equal(height([0, 7, 40]), undefined)
+test('onGround: the place under a ray that goes straight down, where the file can hold it', () => {
+  const at = (x: number, z: number) => onGround(new Ray(new Vector3(x, 1000, z), new Vector3(0, -1, 0)))
+  assert.deepEqual(at(10, -20), [10, -20])
+  assert.deepEqual(at(1995, -2000), [1995, -2000])
+  assert.equal(at(2005, 0), undefined)
+  assert.equal(at(0, -2005), undefined)
 })

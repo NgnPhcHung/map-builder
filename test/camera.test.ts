@@ -1,33 +1,25 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MAX_ZOOM, MIN_ZOOM, fitCamera, gridStep, screenToWorld, worldToScreen, zoomAt } from '../src/camera.ts'
+import { MAX_ZOOM, MIN_ZOOM, fitZoom, gridStep } from '../src/camera.ts'
 
-const camera = { zoom: 12.5, panX: 340, panY: -75 }
-const close = (a: number[], b: number[]) => a.forEach((value, i) => assert.ok(Math.abs(value - b[i]) < 1e-9, `${a} is not ${b}`))
-
-test('screen to metres and back', () => {
-  close(screenToWorld(camera, 340, -75), [0, 0])
-  close(screenToWorld(camera, 465, 50), [10, 10])
-  close(worldToScreen(camera, screenToWorld(camera, 123.4, 567.8)), [123.4, 567.8])
+test('fit takes the side that needs more room, with its margin', () => {
+  assert.equal(fitZoom({ minX: 0, maxX: 10, minZ: 0, maxZ: 20 }, 800, 480), 20)
+  assert.equal(fitZoom({ minX: 0, maxX: 36, minZ: 0, maxZ: 20 }, 800, 480), 20)
+  assert.equal(fitZoom({ minX: 0, maxX: 72, minZ: 0, maxZ: 20 }, 800, 480), 10)
 })
 
-test('the point under the mouse stays while zooming, also at a limit', () => {
-  for (const factor of [1.37, 0.4, 1e9, 1e-9]) close(screenToWorld(zoomAt(camera, 200, 100, factor), 200, 100), screenToWorld(camera, 200, 100))
-})
-
-test('zoom limits and bad factors', () => {
-  assert.equal(zoomAt(camera, 0, 0, 1e9).zoom, MAX_ZOOM)
-  assert.equal(zoomAt(camera, 0, 0, 1e-9).zoom, MIN_ZOOM)
-  for (const factor of [0, -1, NaN, Infinity]) assert.equal(zoomAt(camera, 0, 0, factor), camera)
+test('zoom limits of the fit', () => {
+  assert.equal(fitZoom({ minX: 0, maxX: 0, minZ: 0, maxZ: 0 }, 800, 480), MAX_ZOOM)
+  assert.equal(fitZoom({ minX: -1e6, maxX: 1e6, minZ: 0, maxZ: 1 }, 800, 480), MIN_ZOOM)
   assert.ok(4000 * MIN_ZOOM <= 800)
-})
-
-test('fit puts the box in the middle', () => {
-  const cam = fitCamera({ minX: 0, maxX: 10, minZ: 0, maxZ: 20 }, 800, 480)
-  assert.equal(cam.zoom, 20)
-  close(worldToScreen(cam, [5, 10]), [400, 240])
 })
 
 test('grid step is 1, 2 or 5 times a power of ten', () => {
   assert.deepEqual([200, 20, 19, 10, 4, 2, 0.1].map((zoom) => gridStep(zoom, 20)), [1, 1, 2, 2, 5, 10, 200])
+})
+
+test('fit gives a number for a box of one point in a picture as high or as wide as its margins', () => {
+  const point = { minX: 5, maxX: 5, minZ: 5, maxZ: 5 }
+  assert.equal(fitZoom(point, 1440, 200, 100), MAX_ZOOM)
+  assert.equal(fitZoom(point, 200, 600, 100), MAX_ZOOM)
 })

@@ -5,7 +5,6 @@ import { distanceToRoad, endsOf, lineOf, turnFrom } from './curve.ts'
 import type { Point, RoadPoint } from './curve.ts'
 import { LIMITS } from './map-file.ts'
 import type { Gate, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
-import { LEAVES } from './pictures.ts'
 import { areaOf, distanceToShape } from './walls.ts'
 
 // The game measured its trees for seeds up to 59 (../buildrideroam/src/layout.ts)
@@ -77,23 +76,6 @@ export function hitObject({ asset, x, z, scale }: MapObject, at: Point, toleranc
   return dx * dx + dz * dz <= reach * reach
 }
 
-/** The tree whose leaves are at the place. Between two trees the one with the nearer middle of leaves. */
-export function crownAt(objects: readonly MapObject[], at: Point): MapObject | undefined {
-  let found: MapObject | undefined, nearest = Infinity
-  for (const item of objects) {
-    // Own keys only: `constructor` is no tree
-    if (!Object.hasOwn(LEAVES, item.asset)) continue
-    const { x, z, radius } = LEAVES[item.asset]
-    const [along, across] = own(item, at)
-    const from = Math.hypot(along - x * item.scale, across - z * item.scale)
-    if (from <= radius * item.scale && from <= nearest) {
-      found = item
-      nearest = from
-    }
-  }
-  return found
-}
-
 /** Where `at` is, seen from a turned thing: along its own x and its own z. */
 function own({ x, z, turn }: { x: number; z: number; turn: number }, at: Point): [number, number] {
   const dx = at[0] - x, dz = at[1] - z
@@ -109,7 +91,7 @@ export function hitHole(hole: Hole, at: Point, tolerance: number): boolean {
 /** The gate turned by 180 degrees: a way in becomes a way out. */
 export const turnBack = (gate: Gate): Gate => ({ ...gate, turn: gate.turn > 0 ? gate.turn - Math.PI : gate.turn + Math.PI })
 
-export const GATE_DEPTH = 1 // metres, only for drawing and clicks
+const GATE_DEPTH = 1 // metres, only for drawing and clicks
 
 export function hitGate(gate: Gate, at: Point, tolerance: number): boolean {
   const [along, across] = own(gate, at)
