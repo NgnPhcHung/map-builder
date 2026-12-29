@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createEditor, emptyMap } from '../src/editor.ts'
-import { MAX_FILE_BYTES, exportMap, fileName, openFile } from '../src/files.ts'
+import { MAX_FILE_BYTES, exportMap, fileName, freshIds, openFile } from '../src/files.ts'
 import { readMap } from '../src/map-file.ts'
 import type { MapFile } from '../src/map-file.ts'
 
 const file = (text: string, size = text.length) => ({ size, text: async () => text })
-const map: MapFile = { ...emptyMap(), roads: [{ id: 'r1', surface: 'asphalt', width: 10, points: [[-60, -30], [60, -30]] }] }
+const map: MapFile = { ...emptyMap(), garage: { id: 'garage', x: 8, z: 21.5, turn: 0 }, roads: [{ id: 'r1', surface: 'asphalt', width: 10, points: [[-60, -30], [60, -30]] }] }
 
 test('open and new are one undo step each', async () => {
   const editor = createEditor()
@@ -90,4 +90,16 @@ test('a map without heights is saved exactly as before; heights stay, and a writ
   const high = JSON.stringify({ ...map, roads: [{ ...map.roads[0], points: [[-60, -30], [0, -30, 4.25], [60, -30]] }] })
   assert.equal(await save(high), high)
   assert.equal(await save(flat.replace('[60,-30]', '[60,-30,0]')), flat)
+})
+
+test('a garage with the id of a road gets a new id; a map without a garage gets no field', async () => {
+  const garage = { id: 'r1', x: 100, z: 200, turn: 1 }
+  const editor = createEditor()
+  await openFile(editor, file(JSON.stringify({ ...map, garage })))
+  const { roads, garage: opened } = editor.getSnapshot().map
+  assert.equal(roads[0].id, 'r1')
+  assert.ok(opened)
+  assert.notEqual(opened.id, 'r1')
+  assert.deepEqual({ ...opened, id: 'r1' }, garage)
+  assert.equal(Object.hasOwn(freshIds(emptyMap()), 'garage'), false)
 })

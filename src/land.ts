@@ -1,7 +1,7 @@
 // The Raise, Lower and Clear tools: one stroke paints the heights of the land corners. Never changes a list of the map.
-import { distanceToSegment } from './curve.ts'
+import { distanceToSegment, partsOf } from './curve.ts'
 import type { Point } from './curve.ts'
-import { LAND_STEP, inGarage } from './ground.ts'
+import { LAND_STEP, columnOf, flatCorners, keyOf, rowOf } from './ground.ts'
 import { LIMITS, segmentToBox } from './map-file.ts'
 import type { LandCorner, MapFile } from './map-file.ts'
 
@@ -14,24 +14,22 @@ const STRAIGHT = 26, DIAGONAL = 37 // the most between two neighbour corners: 1 
 const EDGE = LIMITS.coordinate / LAND_STEP
 const NEIGHBOURS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1], [-1, 1], [1, -1]] as const
 
-const keyOf = (column: number, row: number) => column * 10000 + row
-
 /** The most a corner can be above or below 0 when the land still has to come down to the garage corners. */
-function toGarage(column: number, row: number): number {
-  const across = Math.max(-column, 0, column - 4), down = Math.max(1 - row, 0, row - 8)
-  return STRAIGHT * Math.max(across, down) + (DIAGONAL - STRAIGHT) * Math.min(across, down)
+function toGarage(held: readonly [number, number][], column: number, row: number): number {
+  let most = MOST
+  for (const [x, z] of held) {
+    const across = Math.abs(column - x), down = Math.abs(row - z)
+    most = Math.min(most, STRAIGHT * Math.max(across, down) + (DIAGONAL - STRAIGHT) * Math.min(across, down))
+  }
+  return most
 }
 
 /** The corners of one move: in the circle, or the mouse went over their square, also with a small circle. */
 function under(from: Point, to: Point, radius: number): [number, number][] {
   const half = LAND_STEP / 2
   const reach = Math.max(radius, half)
-  // In short parts, so a long move does not look at the whole box around it
-  const parts = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / (4 * reach)))
-  const between = (t: number): Point => [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]
   const found: [number, number][] = []
-  for (let part = 0; part < parts; part++) {
-    const a = between(part / parts), b = between((part + 1) / parts)
+  for (const [a, b] of partsOf(from, to, 4 * reach)) {
     const span = (axis: 0 | 1) => [Math.ceil((Math.min(a[axis], b[axis]) - reach) / LAND_STEP), Math.floor((Math.max(a[axis], b[axis]) + reach) / LAND_STEP)]
     const [left, right] = span(0), [top, bottom] = span(1)
     for (let row = top; row <= bottom; row++) {
@@ -50,14 +48,15 @@ export function createLandStroke(map: MapFile, { mode, radius, step }: LandBrush
   for (const corner of map.land ?? []) corners.set(keyOf(corner[0], corner[1]), corner)
   // The heights from before the press, of the corners that this stroke changed
   const before = new Map<number, number>()
-  const garage = map.gates.length === 0
+  const flat = flatCorners(map.garage)
+  const held = [...flat].map((key): [number, number] => [columnOf(key), rowOf(key)])
   const rise = Math.round(step * 10)
   // Stays for the whole stroke, so the notice is still there at its end
   let full = false
 
   const heightOf = (key: number) => Math.round((corners.get(key)?.[2] ?? 0) * 10)
   const startOf = (key: number) => before.get(key) ?? heightOf(key)
-  const free = (column: number, row: number) => Math.abs(column) <= EDGE && Math.abs(row) <= EDGE && !(garage && inGarage(column, row))
+  const free = (column: number, row: number) => Math.abs(column) <= EDGE && Math.abs(row) <= EDGE && !flat.has(keyOf(column, row))
 
   return (from: Point, to: Point): { land?: LandCorner[]; full: boolean } => {
     const old = new Map<number, LandCorner | undefined>()
@@ -79,7 +78,7 @@ export function createLandStroke(map: MapFile, { mode, radius, step }: LandBrush
         continue
       }
       const key = keyOf(column, row), sign = mode === 'raise' ? 1 : -1
-      const most = garage ? Math.min(MOST, toGarage(column, row)) : MOST
+      const most = toGarage(held, column, row)
       // Never back: a corner that is beyond this already stays there
       put(column, row, sign * Math.max(sign * heightOf(key), Math.min(sign * startOf(key) + rise, most)))
     }

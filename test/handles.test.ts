@@ -113,3 +113,9 @@ test('on painted land the handles are at the height of the land', () => {
   for (const id of ['o', 'u', 'w']) assert.deepEqual(of(id), [5], id)
   assert.deepEqual(of('g'), [8])
 })
+
+test('the turn handle of the garage is outside its house and door zone, in the direction of the turn', () => {
+  const map = mapOf({ garage: { id: 'g', x: 100, z: 50, turn: Math.PI / 2 } })
+  // The direction of the turn is to -z, where the side of the house is 7.05 m from x, z
+  near(handleOf(map, 'g', 0.1), [100, 50 - (7.05 + 2.4)])
+})

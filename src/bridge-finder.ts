@@ -2,16 +2,14 @@
 import { packLand } from './bridge-worker.ts'
 import type { BridgeReply, BridgeRequest } from './bridge-worker.ts'
 import { bridgesOf } from './bridges.ts'
-import type { Gate, MapFile, Road } from './map-file.ts'
+import type { MapFile, Road } from './map-file.ts'
 
 export type Found = ReturnType<typeof bridgesOf>
-export type BridgeMap = Pick<MapFile, 'roads' | 'gates' | 'land'>
+export type BridgeMap = Pick<MapFile, 'roads' | 'land' | 'garage'>
 export type FindBridges = (map: BridgeMap) => Promise<Found>
-/** What the finder needs of a Worker, so a test can pass a fake one. */
-// A list of a map can be built anew with the same things in it
-const sameItems = (a: readonly Gate[], b: readonly Gate[]) => a === b || (a.length === b.length && a.every((item, i) => item === b[i]))
 /** Whether two maps have the same bridges. */
-export const sameBridges = (a: BridgeMap, b: BridgeMap) => a.roads === b.roads && a.land === b.land && sameItems(a.gates, b.gates)
+export const sameBridges = (a: BridgeMap, b: BridgeMap) => a.roads === b.roads && a.land === b.land && a.garage === b.garage
+/** What the finder needs of a Worker, so a test can pass a fake one. */
 export type BridgeWorker = EventTarget & { postMessage: (request: BridgeRequest, transfer: ArrayBuffer[]) => void }
 
 // Vite builds the worker file only when `new URL` stands inside `new Worker`
@@ -20,7 +18,7 @@ const startWorker = (): BridgeWorker => new Worker(new URL('./bridge-worker.ts',
 // In a promise, so an error of the calculation rejects it and no caller waits for ever
 const onPage = (map: BridgeMap) => new Promise<Found>((resolve) => resolve(bridgesOf(map)))
 
-/** The same roads, land and gates give the same promise, so a save after a check calculates nothing again. */
+/** The same roads, land and garage give the same promise, so a save after a check calculates nothing again. */
 export function createBridgeFinder(start: () => BridgeWorker = startWorker): FindBridges {
   const asked = new WeakMap<Road[], { map: BridgeMap; found: Promise<Found> }>()
   const waiting = new Map<number, { map: BridgeMap; resolve: (found: Found | Promise<Found>) => void }>()
@@ -52,7 +50,7 @@ export function createBridgeFinder(start: () => BridgeWorker = startWorker): Fin
       try {
         worker ??= connect()
         const land = map.land && packLand(map.land)
-        worker.postMessage({ request, roads: map.roads, gates: map.gates, land }, land ? [land.buffer] : [])
+        worker.postMessage({ request, roads: map.roads, garage: map.garage, land }, land ? [land.buffer] : [])
       } catch (reason) {
         console.warn(reason)
         fail()

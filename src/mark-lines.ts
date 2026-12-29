@@ -5,14 +5,16 @@ import { lineOf } from './curve.ts'
 import type { Point } from './curve.ts'
 import { extendedRoad, isPaintTool, isRoadTool } from './editor.ts'
 import type { EditorState, Selection } from './editor.ts'
+import { garageArea } from './garage.ts'
 import { groundOf } from './ground.ts'
 import type { Ground } from './ground.ts'
 import { findItem } from './items.ts'
 import type { Found } from './items.ts'
 import { LIMITS } from './map-file.ts'
-import type { Gate, Hole, MapFile, MapObject, Wall } from './map-file.ts'
+import type { Garage, Gate, Hole, MapFile, MapObject, Wall } from './map-file.ts'
 import { edgesOf, metresOfHole, roadOfHole, topAt } from './road-shape.ts'
 import { areaOf } from './walls.ts'
+import type { Area } from './walls.ts'
 
 export type Line3 = [number, number, number][]
 
@@ -50,7 +52,9 @@ export const ringOf = ({ asset, scale }: MapObject) => {
 }
 // The frame of a gate stands on the land under its middle
 const gateLine = ({ x, z, width, height }: Gate, ground: Ground) => ringAt([x, z], radiusOf(width / 2), ground, height)
-const wallLines = (wall: Wall, ground: Ground) => areaOf(wall).shapes.map(({ points }) => onGround([...points, points[0]], ground))
+const outlines = ({ shapes }: Area, ground: Ground) => shapes.map(({ points }) => onGround([...points, points[0]], ground))
+const wallLines = (wall: Wall, ground: Ground) => outlines(areaOf(wall), ground)
+const garageLines = (garage: Garage, ground: Ground) => outlines(garageArea(garage), ground)
 
 function holeLine(hole: Hole, map: MapFile, bridges: readonly Bridge[], ground: Ground): Line3 {
   const radius = radiusOf((HOLES.get(hole.asset)?.length ?? 0) / 2)
@@ -63,6 +67,7 @@ function holeLine(hole: Hole, map: MapFile, bridges: readonly Bridge[], ground: 
 function itemLines({ kind, value }: Found, map: MapFile, bridges: readonly Bridge[], ground: Ground): Line3[] {
   if (kind === 'wall') return wallLines(value, ground)
   if (kind === 'hole') return [holeLine(value, map, bridges, ground)]
+  if (kind === 'garage') return garageLines(value, ground)
   return [kind === 'gate' ? gateLine(value, ground) : ringAt([value.x, value.z], ringOf(value), ground)]
 }
 
@@ -91,6 +96,7 @@ export function errorLines(map: MapFile, errors: ReadonlySet<string>, bridges: r
     ...bad(map.holes).map((hole) => holeLine(hole, map, bridges, ground)),
     ...bad(map.gates).map((gate) => gateLine(gate, ground)),
     ...bad(map.walls).flatMap((wall) => wallLines(wall, ground)),
+    ...bad(map.garage ? [map.garage] : []).flatMap((garage) => garageLines(garage, ground)),
   ]
 }
 

@@ -4,11 +4,12 @@ import type { Asset } from './assets.ts'
 import type { Brush, Density } from './brush.ts'
 import { distanceToBox, lineOf, turnFrom } from './curve.ts'
 import type { Point } from './curve.ts'
+import { wallAtGarage } from './garage.ts'
 import type { GrassBrush } from './grass.ts'
 import { roadsAt, turnOfRoad } from './items.ts'
-import { HOUSE, KEEP_FREE, LIMITS, holeOnRoad } from './map-file.ts'
+import { LIMITS, holeOnRoad } from './map-file.ts'
 import type { Hole, MapFile, Road, Wall } from './map-file.ts'
-import { areaOf, areasOverlap, boxInArea, circleInArea, nextStraight, onPiece, placesOf, roadInArea } from './walls.ts'
+import { areaOf, areasOverlap, circleInArea, nextStraight, onPiece, placesOf, roadInArea } from './walls.ts'
 
 type Range = readonly [min: number, max: number] // whole numbers, both included
 
@@ -115,7 +116,7 @@ function isFree(map: MapFile, wall: Wall): boolean {
     return known?.solid && circleInArea(area, [x, z], known.radius * scale)
   })) return false
   if (map.walls.some((other) => areasOverlap(area, areaOf(other)))) return false
-  return map.gates.length !== 0 || !(boxInArea(area, KEEP_FREE) || boxInArea(area, HOUSE))
+  return !map.garage || !wallAtGarage(map.garage, area)
 }
 
 /** A wall from the click that faces the nearest road, or nothing if no shape fits. */

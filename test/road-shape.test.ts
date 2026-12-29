@@ -224,7 +224,7 @@ test('nearestOn gives nothing past an end of the road', () => {
 
 // Painted 5 m from x = -40 to 100 and z = -140 to -60
 const plateau: LandCorner[] = Array.from({ length: 36 * 21 }, (_, k): LandCorner => [Math.floor(k / 21) - 10, (k % 21) - 35, 5])
-const on = (roads: Road[], land: LandCorner[] = []) => groundOf({ roads, gates: [], land })
+const on = (roads: Road[], land: LandCorner[] = []) => groundOf({ roads, land })
 const low = road('a', [[0, -100], [60, -100]])
 const high = road('a', [[0, -100, 2], [60, -100, 2]])
 const heightsOf = (corners: Corner[]) => [...new Set(corners.map(({ y }) => y.toFixed(6)))].sort()

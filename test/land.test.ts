@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Point } from '../src/curve.ts'
 import { emptyMap } from '../src/editor.ts'
+import { columnOf, flatCorners, rowOf } from '../src/ground.ts'
 import { createLandStroke } from '../src/land.ts'
 import type { LandBrush } from '../src/land.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
-import type { LandCorner, MapFile } from '../src/map-file.ts'
+import type { Garage, LandCorner, MapFile } from '../src/map-file.ts'
+import { toWorld } from '../src/walls.ts'
 
 const brush = (patch: Partial<LandBrush> = {}): LandBrush => ({ mode: 'raise', radius: 6, step: 0.5, ...patch })
+const TODAY: Garage = { id: 'garage', x: 8, z: 21.5, turn: 0 }
 
 /** One press with the mouse at these places, one after the other. */
 function press(map: MapFile, tool: LandBrush, ...places: Point[]): MapFile {
@@ -82,7 +85,7 @@ test('many presses on one place make no two neighbours steeper than 1 m up on 1.
 })
 
 test('beside the garage the land goes down to its corners, which stay at 0; with gates it is normal land', () => {
-  let map = emptyMap()
+  let map: MapFile = { ...emptyMap(), garage: TODAY }
   for (let i = 0; i < 3; i++) map = press(map, brush({ radius: 8, step: 10 }), [24, 20])
   assert.deepEqual([at(map, 5, 5), at(map, 6, 5), at(map, 8, 5)], [2.6, 5.2, 10.4])
   for (let column = 0; column <= 4; column++) for (let row = 1; row <= 8; row++) assert.equal(at(map, column, row), 0, `${column} ${row}`)
@@ -90,7 +93,30 @@ test('beside the garage the land goes down to its corners, which stay at 0; with
 
   assert.equal(at(press(gated(), brush({ radius: 8, step: 10 }), [24, 20]), 4, 5), 10)
   // A corner that a file holds in the garage is not the brush's
-  assert.equal(createLandStroke({ ...emptyMap(), land: [[2, 3, 5]] }, brush({ mode: 'clear' }))([8, 12], [8, 12]).land, undefined)
+  assert.equal(createLandStroke({ ...emptyMap(), garage: TODAY, land: [[2, 3, 5]] }, brush({ mode: 'clear' }))([8, 12], [8, 12]).land, undefined)
+})
+
+test('beside a turned, far garage the land goes down to its flat corners; without a garage nothing holds it', () => {
+  const garage: Garage = { id: 'garage', x: 1000, z: 1000, turn: 0.5 }
+  const place = toWorld(garage, [16, 0])
+  let map: MapFile = { ...emptyMap(), garage }
+  let free = emptyMap()
+  for (let i = 0; i < 3; i++) {
+    map = press(map, brush({ radius: 8, step: 10 }), place)
+    free = press(free, brush({ radius: 8, step: 10 }), place)
+  }
+  // Today's place is free: the corner at x 8, z 20 goes up there
+  assert.ok(at(press({ ...emptyMap(), garage }, brush({ radius: 8, step: 10 }), [8, 21.5]), 2, 5) > 0)
+  const flat = [...flatCorners(garage)].map((key) => [columnOf(key), rowOf(key)])
+  // In metres: 26 tenths for a straight step, 37 for a diagonal one, from the nearest flat corner
+  const most = (column: number, row: number) => Math.min(...flat.map(([c, r]) => 26 * Math.max(Math.abs(column - c), Math.abs(row - r)) + 11 * Math.min(Math.abs(column - c), Math.abs(row - r)))) / 10
+  for (const [column, row] of flat) assert.equal(at(map, column, row), 0, `${column} ${row}`)
+  for (const [column, row, height] of map.land ?? []) assert.ok(height <= most(column, row), `${height} at ${column} ${row}`)
+  assert.ok(map.land?.some(([column, row, height]) => height === most(column, row)))
+  checkLand(map)
+  const [column, row] = [Math.round(place[0] / 4), Math.round(place[1] / 4)]
+  assert.equal(at(free, column, row), 30)
+  assert.ok(at(map, column, row) < 30)
 })
 
 test('Clear in a high hill brings the land around it down, and no more than that', () => {
@@ -150,10 +176,18 @@ test('at the limit of corners a move that needs more is not done at all, and the
   assert.equal(full, true)
 })
 
-test('no corner is made past 2000 m', () => {
-  for (const place of [[2000, 100], [-2000, -2000]] satisfies Point[]) {
+test('no corner is made past the limit of the map', () => {
+  const edge = LIMITS.coordinate
+  for (const place of [[edge, 100], [-edge, -edge]] satisfies Point[]) {
     const map = press(emptyMap(), brush({ radius: 10, step: 10 }), place)
     assert.ok(map.land?.length)
     assert.deepEqual(readMap(map).problems.filter(({ level }) => level === 'error'), [])
   }
+})
+
+test('a stroke at 200 km raises the land there, not near 0, and keeps the other corners', () => {
+  // [49999, 10000] had the same key as [50000, 0]
+  const map = press({ ...emptyMap(), land: [[49999, 10000, 1]] }, brush(), [200000, 0])
+  assert.deepEqual([at(map, 50000, 0), at(map, 49999, 10000)], [0.5, 1])
+  assert.ok(map.land?.every(([column]) => column > 49990))
 })

@@ -38,6 +38,7 @@ const HINTS: Record<Tool, string> = {
   land: 'Hold and paint. One press is one step. Escape cancels the stroke. Space + drag moves the map.',
   hole: 'Click on a road to place a hole.',
   gate: 'Click to place a gate, 0 or 2 in a map. Near a road end it snaps to the end.',
+  garage: 'Click to put the one garage there, or to move it. A map with gates has none.',
   wall: 'Click to place a wall with one straight piece. It runs to +x, the hill is on the +z side.',
   scale: 'Click two points on the picture, type the real distance, press Enter. Escape starts again.',
   picture: 'Drag moves the picture, Shift + drag turns it. Arrow keys move 0.1 m, with Shift 1 m. Space + drag moves the map.',
@@ -187,6 +188,7 @@ function holes(editor: Editor, { tool, holeKind, randomOn }: EditorState): Conte
           <Card key={name} name={name} label={holeLabel(name)} size={sizeOf(name)} pressed={tool === 'hole' && !randomOn && holeKind === name} onClick={() => { editor.setTool('hole'); editor.setHoleKind(name); editor.setRandom(false) }} />
         ))}
         <Card name='gate' label='Gate' pressed={tool === 'gate'} onClick={() => editor.setTool('gate')} />
+        <Card name='garage' label='Garage' pressed={tool === 'garage'} onClick={() => editor.setTool('garage')} />
       </>
     ),
     fields: tool === 'hole' && <RandomSwitch editor={editor} on={randomOn} />,

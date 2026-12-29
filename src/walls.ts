@@ -44,7 +44,8 @@ function boxAround(points: readonly Point[]): Box {
   const xs = points.map(([x]) => x), zs = points.map(([, z]) => z)
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) }
 }
-const shape = (points: Point[]): Shape => ({ points, ...boxAround(points) })
+export const shape = (points: Point[]): Shape => ({ points, ...boxAround(points) })
+export const areaFrom = (shapes: Shape[]): Area => ({ shapes, ...boxAround(shapes.flatMap(({ points }) => points)) })
 
 function pieceShape(place: Place, piece: string, depth: number): Shape {
   const side = sideOf(piece)
@@ -68,7 +69,7 @@ export function areaOf(wall: Wall): Area {
   const places = placesOf(wall)
   const endShape = (place: Place, from: number) => shape(([[from, 0], [from + end, 0], [from + end, depth], [from, depth]] satisfies Point[]).map((p) => toWorld(place, p)))
   const shapes = [endShape(places[0], -end), ...wall.pieces.map((piece, i) => pieceShape(places[i], piece, depth)), endShape(places[places.length - 1], 0)]
-  area = { shapes, ...boxAround(shapes.flatMap(({ points }) => points)) }
+  area = areaFrom(shapes)
   areas.set(wall, area)
   return area
 }

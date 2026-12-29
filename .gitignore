@@ -1,4 +1,5 @@
 node_modules
 dist
 screenshots/
+docs/routes/
 .DS_Store

@@ -1,8 +1,8 @@
 // What the panels and the map share. No Three.js here: the first page loads this file
 import { fitZoom } from './camera.ts'
 import type { Box, Point } from './curve.ts'
-import { HOUSE, KEEP_FREE } from './map-file.ts'
-import type { MapObject } from './map-file.ts'
+import { middleOf } from './garage.ts'
+import type { Garage, MapObject } from './map-file.ts'
 
 export type Middle = { at: Point; metres: number } // the place in the middle of the picture, and how many metres its height shows there
 
@@ -10,6 +10,7 @@ export type ViewControls = {
   zoom: (factor: number) => void
   fit: () => void
   goTo: (id: string) => void // also selects it
+  show: (middle: Middle) => void
   middle: () => Middle
   isPressed: () => boolean // a mouse button holds a thing or a stroke
   space: (down: boolean) => void
@@ -19,15 +20,8 @@ export type ViewControls = {
 export const HIT = 8 // pixels around a point
 export const SLOP = 3 // pixels a press may move and still be a click
 
-const GARAGE: Box = {
-  minX: Math.min(HOUSE.minX, KEEP_FREE.minX),
-  maxX: Math.max(HOUSE.maxX, KEEP_FREE.maxX),
-  minZ: Math.min(HOUSE.minZ, KEEP_FREE.minZ),
-  maxZ: Math.max(HOUSE.maxZ, KEEP_FREE.maxZ),
-}
-
 /** Where the map opens, and what "Fit to garage" shows. At 50 m the house alone would fill the picture from above. */
-export const AT_GARAGE: Middle = { at: [(GARAGE.minX + GARAGE.maxX) / 2, (GARAGE.minZ + GARAGE.maxZ) / 2], metres: 100 }
+export const startOf = (garage: Garage | undefined): Middle => ({ at: garage ? middleOf(garage) : [0, 0], metres: 100 })
 
 /** The metres that one pixel shows, for a camera without perspective and a picture this many pixels tall. */
 export const metresPerPixel = ({ top, bottom, zoom }: { top: number; bottom: number; zoom: number }, height: number) => (top - bottom) / zoom / height

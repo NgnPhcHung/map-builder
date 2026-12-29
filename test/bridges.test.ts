@@ -14,7 +14,7 @@ const shared: { tolerance: number; heightTolerance: number; cases: { name: strin
 const road = (id: string, points: RoadPoint[], patch: Partial<Road> = {}): Road => ({ id, surface: 'asphalt', width: 10.6, points, ...patch })
 const across = (id: string, x = 0, patch: Partial<Road> = {}) => road(id, [[x, -150], [x, 150]], patch)
 const along = (id: string, z = 0, half = 150, patch: Partial<Road> = {}) => road(id, [[-half, z], [half, z]], patch)
-const bridgesIn = (roads: Road[]) => bridgesOf({ roads, gates: [] })
+const bridgesIn = (roads: Road[]) => bridgesOf({ roads })
 const upper = (roads: Road[]) => bridgesIn(roads).bridges.map((bridge) => bridge.road)
 const flat = (roads: Road[]) => assert.deepEqual(bridgesIn(roads), { bridges: [], warnings: [] })
 const refused = (roads: Road[], id: string, message: RegExp) => {
@@ -261,7 +261,7 @@ test('the limit of 100 warnings is for all roads together', () => {
 // -- Land --
 
 // along('a') under across('b') again: the ramps of b reach from z = -120 to z = 120. One painted corner, x and z in metres
-const painted = (x: number, z: number, roads = [along('a'), across('b')]) => bridgesOf({ roads, gates: [], land: [[x / 4, z / 4, 1]] })
+const painted = (x: number, z: number, roads = [along('a'), across('b')]) => bridgesOf({ roads, land: [[x / 4, z / 4, 1]] })
 const LAND = 'b: no bridge over road a: the land must be at 0 there'
 const told = ({ bridges, warnings }: ReturnType<typeof bridgesOf>) => [bridges.map(({ road }) => road), warnings.map(({ id, message }) => `${id}: ${message}`)]
 
@@ -279,7 +279,7 @@ test('no bridge where the road under it is not at 0 on the land, and a warning',
   // A wide road d under the thin road b. The land lifts d 10 m after the meeting, where it is still under the deck.
   // The land under b stays at 0: it takes the height of d at the meeting
   const thin = [along('d', 0, 150, { width: 30 }), across('b', 0, { width: 2 })]
-  assert.deepEqual(told(bridgesOf({ roads: thin, gates: [] })), [['b'], []])
+  assert.deepEqual(told(bridgesOf({ roads: thin })), [['b'], []])
   assert.deepEqual(told(painted(28, 0, thin)), [[], ['b: no bridge over road d: the land must be at 0 there']])
 })
 
@@ -287,6 +287,6 @@ test('roads that meet on hills are compared with their whole height', () => {
   // 5 m from x = -40 to 40 and z = -40 to 40: both roads are at 5 m where they cross
   const land = Array.from({ length: 21 * 21 }, (_, k): [number, number, number] => [Math.floor(k / 21) - 10, (k % 21) - 10, 5])
   const dirt = (height: number) => [along('a', 0, 30, { surface: 'dirt' }), road('b', [[0, -30, height], [0, 30, height]], { surface: 'dirt' })]
-  assert.deepEqual(told(bridgesOf({ roads: dirt(0), gates: [], land })), [[], []])
-  assert.deepEqual(told(bridgesOf({ roads: dirt(2), gates: [], land })), [[], ['b: road b is at 7 m and road a at 5 m where they meet']])
+  assert.deepEqual(told(bridgesOf({ roads: dirt(0), land })), [[], []])
+  assert.deepEqual(told(bridgesOf({ roads: dirt(2), land })), [[], ['b: road b is at 7 m and road a at 5 m where they meet']])
 })

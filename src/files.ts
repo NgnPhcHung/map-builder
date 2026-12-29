@@ -28,7 +28,7 @@ export function freshIds(map: MapFile): MapFile {
       seen.add(next.id)
       return next
     })
-  return { ...map, gates: fresh(map.gates), roads: fresh(map.roads), objects: fresh(map.objects), walls: fresh(map.walls), holes: fresh(map.holes) }
+  return { ...map, gates: fresh(map.gates), roads: fresh(map.roads), objects: fresh(map.objects), walls: fresh(map.walls), holes: fresh(map.holes), ...(map.garage && { garage: fresh([map.garage])[0] }) }
 }
 
 /** Replaces the map as one undo step. `problems` only when it did; `message` only when it did not. */

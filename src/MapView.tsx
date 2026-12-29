@@ -4,8 +4,10 @@ import { createBridgeFinder } from './bridge-finder.ts'
 import type { Point } from './curve.ts'
 import { createEditor } from './editor.ts'
 import { Files } from './Files.tsx'
-import { createPicture } from './picture-store.ts'
+import { askRoads, createSearch, followRoad } from './find-roads.ts'
+import { createKeyDrag, createPicture } from './picture-store.ts'
 import { PictureFields } from './PictureFields.tsx'
+import { viewOf } from './picture.ts'
 import { Panel, keepFocus } from './Panel.tsx'
 import { createChecker } from './problems.ts'
 import { Problems } from './Problems.tsx'
@@ -13,7 +15,7 @@ import { SelectionBar } from './SelectionBar.tsx'
 import type { Storage } from './store.ts'
 import { Tray } from './Tray.tsx'
 import type { TrayState } from './Tray.tsx'
-import { AT_GARAGE } from './view.ts'
+import { startOf } from './view.ts'
 import type { Middle, ViewControls } from './view.ts'
 
 export function MapView({ storage }: { storage: Storage }) {
@@ -26,14 +28,21 @@ export function MapView({ storage }: { storage: Storage }) {
   const [checker] = useState(() => createChecker(editor, find))
   const { problems } = useSyncExternalStore(checker.subscribe, checker.getSnapshot)
   // Not premultiplied: WebGL takes a bitmap as it is, and the map would mix half clear pixels twice
-  const [picture] = useState(() => createPicture((blob) => createImageBitmap(blob, { premultiplyAlpha: 'none' }), storage.savePicture))
+  const [picture] = useState(() => createPicture(
+    (blob) => createImageBitmap(blob, { premultiplyAlpha: 'none' }),
+    storage.savePicture,
+    (found, size, from, to) => editor.placeRoads(found, (road) => followRoad(road, size, from, to)),
+  ))
+  // Only the dev server can search, and the built app must not send the picture anywhere
+  const [search] = useState(() => createSearch(picture, editor, import.meta.env.DEV ? askRoads : undefined))
   const [saved, setSaved] = useState(storage.start ? 'Saved' : 'Autosave is on')
 
   // -- The map --
 
   const [chunk, setChunk] = useState<typeof import('./View3d.tsx')>() // its own file, so that Three.js is not in the first page
-  const [opened, setOpened] = useState<{ start: Middle; failed?: string }>({ start: AT_GARAGE }) // failed: why there is no map
+  const [opened, setOpened] = useState<{ start: Middle; failed?: string }>(() => ({ start: startOf(storage.start?.garage) })) // failed: why there is no map
   const [tray, setTray] = useState<TrayState>({ folded: false, screenshot: false })
+  const hasGarage = useSyncExternalStore(editor.subscribe, () => editor.getSnapshot().map.garage !== undefined)
 
   /** The position text. */
   const showPlace = (at: Point | undefined) => {
@@ -52,11 +61,14 @@ export function MapView({ storage }: { storage: Storage }) {
     setTray({ folded: false, screenshot: true })
     const { tool } = editor.getSnapshot()
     if (tool !== 'scale' && tool !== 'picture') editor.setTool('select')
-    // The ground that is seen: its middle and height, and the shape of the stage, which the map fills
-    const { at: [x, z], metres } = view.current?.middle() ?? opened.start
-    // A short window leaves the stage no height, and the place of the picture must stay a number
-    const deep = metres / 2, wide = (deep * stage.clientWidth) / Math.max(stage.clientHeight, 1)
-    void picture.load(file, { minX: x - wide, maxX: x + wide, minZ: z - deep, maxZ: z + deep })
+    const { at: [x, z] } = view.current?.middle() ?? opened.start
+    void picture.load(file, { minX: x, maxX: x, minZ: z, maxZ: z }).then((taken) => {
+      const { loaded } = picture.getSnapshot()
+      if (!taken || !loaded) return
+      // A new picture is often larger than the view
+      view.current?.show(viewOf(loaded.place, loaded.image, stage.clientWidth, stage.clientHeight))
+      return search(file)
+    })
   }
   const loadGiven = useEffectEvent(load) // by paste or drop
   const chunkFailed = useEffectEvent(() => fail('The map could not be loaded'))
@@ -97,6 +109,7 @@ export function MapView({ storage }: { storage: Storage }) {
     const root = rootRef.current, stage = stageRef.current
     if (!root || !stage) return
     let space = false
+    const arrows = createKeyDrag(picture)
     const holdSpace = (down: boolean) => {
       space = down
       view.current?.space(down)
@@ -119,8 +132,10 @@ export function MapView({ storage }: { storage: Storage }) {
       loadGiven(file)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
       const key = event.key.toLowerCase()
+      // So Undo finds a finished step, and a key up that macOS loses while Cmd is held does not leave the hold open
+      if (!key.startsWith('arrow') && key !== 'shift') arrows.end()
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
       if (event.metaKey || event.ctrlKey) {
         if (key !== 'z' && !(key === 'y' && event.ctrlKey)) return
         // Undo during a drag would start a second drag at the next move and drop redo
@@ -129,9 +144,8 @@ export function MapView({ storage }: { storage: Storage }) {
       } else if (key === ' ' && !(event.target instanceof HTMLButtonElement)) {
         holdSpace(true)
       } else if (key.startsWith('arrow') && editor.getSnapshot().tool === 'picture') {
-        const { loaded } = picture.getSnapshot()
         const step = event.shiftKey ? 1 : 0.1
-        if (loaded?.shown) picture.move(loaded.place.x + (key === 'arrowright' ? step : key === 'arrowleft' ? -step : 0), loaded.place.z + (key === 'arrowdown' ? step : key === 'arrowup' ? -step : 0))
+        arrows.press(key, key === 'arrowright' ? step : key === 'arrowleft' ? -step : 0, key === 'arrowdown' ? step : key === 'arrowup' ? -step : 0)
       } else if (key === 'delete' || key === 'backspace') editor.remove()
       else if (key === 'escape') {
         view.current?.dropBox()
@@ -144,6 +158,8 @@ export function MapView({ storage }: { storage: Storage }) {
       event.preventDefault()
     }
     const onKeyUp = (event: KeyboardEvent) => {
+      // Before the checks below: the focus and the tool can be other ones by now
+      arrows.release(event.key.toLowerCase())
       if (event.key !== ' ' || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
       // Firefox presses a button on key up: stopped only if this Space was for the map
       if (space || !(event.target instanceof HTMLButtonElement)) event.preventDefault()
@@ -159,11 +175,19 @@ export function MapView({ storage }: { storage: Storage }) {
     window.addEventListener('paste', onPaste, { signal })
     window.addEventListener('keydown', onKeyDown, { signal })
     window.addEventListener('keyup', onKeyUp, { signal })
-    window.addEventListener('blur', () => holdSpace(false), { signal })
+    window.addEventListener('blur', () => {
+      holdSpace(false)
+      arrows.end()
+    }, { signal })
+    // Capture: before the map takes the press. The mouse starts its own drag, and a button finds a finished step
+    window.addEventListener('pointerdown', arrows.end, { capture: true, signal })
     stage.addEventListener('dragover', onDragOver, { signal })
     stage.addEventListener('drop', onDrop, { signal })
     for (const type of ['wheel', 'gesturestart', 'gesturechange']) root.addEventListener(type, keepPage, { passive: false, signal })
-    return () => listeners.abort()
+    return () => {
+      listeners.abort()
+      arrows.end()
+    }
   }, [editor, picture])
 
   const noMap = opened.failed !== undefined
@@ -189,7 +213,7 @@ export function MapView({ storage }: { storage: Storage }) {
         <nav aria-label='Zoom' onMouseDown={keepFocus}>
           <button type='button' aria-label='Zoom in' disabled={noMap} onClick={() => view.current?.zoom(1.5)}>+</button>
           <button type='button' aria-label='Zoom out' disabled={noMap} onClick={() => view.current?.zoom(1 / 1.5)}>−</button>
-          <button type='button' disabled={noMap} onClick={() => view.current?.fit()}>Fit to garage</button>
+          <button type='button' disabled={noMap || !hasGarage} onClick={() => view.current?.fit()}>Fit to garage</button>
         </nav>
         <Problems
           problems={problems}

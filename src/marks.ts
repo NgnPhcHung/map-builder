@@ -9,9 +9,10 @@ import type { Bridge } from './bridges.ts'
 import type { Point, RoadPoint } from './curve.ts'
 import type { EditorState } from './editor.ts'
 import type { Ground } from './ground.ts'
+import { keepFreeCorners } from './garage.ts'
 import { GRIP, handlesOf } from './handles.ts'
 import type { Handle } from './handles.ts'
-import { KEEP_FREE } from './map-file.ts'
+import type { Garage } from './map-file.ts'
 import { PARTS, errorLines, mouseLines, ringOf, selectedLines } from './mark-lines.ts'
 import type { Line3 } from './mark-lines.ts'
 import type { PictureState } from './picture-store.ts'
@@ -26,8 +27,11 @@ const CROSS = 7 // pixels, an arm of a cross of the scale
 const LEAST = 10 // pixels, radius: the ring of a selected object is never smaller, so that it is seen from far
 const GAP = 14, ARROW = 60, HEAD = 12 // pixels: from the ball to the arrow, its length, the length of its head
 const ON_TOP = 10 // renderOrder, after all of the scene
-const { minX, maxX, minZ, maxZ } = KEEP_FREE
-const ZONE: Line3 = [[minX, 0, minZ], [maxX, 0, minZ], [maxX, 0, maxZ], [minX, 0, maxZ], [minX, 0, minZ]]
+/** The door zone as one closed line. */
+function zoneOf(garage: Garage): Line3 {
+  const corners: Line3 = keepFreeCorners(garage).map(([x, z]) => [x, 0, z])
+  return [...corners, corners[0]]
+}
 /** A "+" with lines of 2 pixels, seen from the front. */
 const plus = (arm: number) => new BufferGeometry().setAttribute('position', new Float32BufferAttribute([
   -arm, -1, 0, arm, -1, 0, arm, 1, 0, -arm, -1, 0, arm, 1, 0, -arm, 1, 0,
@@ -181,9 +185,9 @@ export function createMarks(): Marks {
       // The lines are rings around objects only with a chosen group
       material.uniforms.least.value = group.length ? LEAST : 0
       atMouse.set([tool, painting, grassPainting, landBrush, draft, mouse], () => mouseLines(state, mouse, ground))
-      // Where nothing can be: shown while something is added. With gates the garage is not there
-      const adds = tool !== 'select' && tool !== 'scale' && tool !== 'picture' && !map.gates.length
-      zone.set([adds], () => (adds ? [ZONE] : []))
+      // Where nothing can be: shown while something is added, if the map has a garage
+      const garage = tool !== 'select' && tool !== 'scale' && tool !== 'picture' ? map.garage : undefined
+      zone.set([garage], () => (garage ? [zoneOf(garage)] : []))
       const { loaded, points: clicked = [] } = picture ?? {}
       const measured = tool === 'scale' && loaded?.shown ? clicked.map((point) => toWorld(loaded.place, loaded.image, point)) : []
       scale.set(measured.flat(), () => [measured.map(([x, z]): Line3[number] => [x, 0, z])])

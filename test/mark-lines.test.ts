@@ -51,7 +51,7 @@ test('the edges of a raised road lie on it', () => {
   lines[0].forEach(([x, , z], i) => near(Math.hypot(x - lines[1][i][0], z - lines[1][i][2]), 8, 0.01))
 
   const roads = [road('low', [[-200, 0], [200, 0]]), road('high', [[0, -200], [0, 200]])]
-  const [edge] = selectedLines(mapOf({ roads }), { road: 'high' }, bridgesOf({ roads, gates: [] }).bridges)
+  const [edge] = selectedLines(mapOf({ roads }), { road: 'high' }, bridgesOf({ roads }).bridges)
   near(Math.max(...edge.map(([, y]) => y)), 6.25, 1e-6)
 })
 
@@ -109,7 +109,7 @@ test('errors have the same shapes; an id of no thing has none', () => {
 
   const roads = [road('low', [[-200, 0], [200, 0]]), road('high', [[0, -200], [0, 200]])]
   const over = mapOf({ roads, holes: [{ id: 'h', asset: 'Road_Pothole', x: 0, z: 0, turn: 0 }] })
-  const { bridges } = bridgesOf({ roads, gates: [] })
+  const { bridges } = bridgesOf({ roads })
   // The hole and the road are marked 6.2 m up, on the bridge
   near(errorLines(over, new Set(['h']), bridges)[0][0][1], 6.25)
   near(Math.max(...errorLines(over, new Set(['high']), bridges)[0].map(([, y]) => y)), 6.25)
@@ -258,4 +258,24 @@ test('the circle of the Land brush is at the mouse', () => {
   editor.setTool('land')
   editor.setLand({ radius: 12 })
   isCircle(mouseLines(editor.getSnapshot(), [100, 100])[0], [100, 100], 12, 0.05)
+})
+
+// -- The garage --
+
+test('the house and the door zone of the garage are outlined where it stands, chosen and with an error', () => {
+  const map = mapOf({ garage: { id: 'g', x: 100, z: 50, turn: Math.PI / 2 } })
+  const lines = selectedLines(map, { item: 'g' }, [])
+  // Turned by a quarter, the door looks to -x
+  const boxes = lines.map((line) => {
+    assert.equal(line.length, 5)
+    assert.deepEqual(line[4], line[0])
+    for (const [, y] of line) near(y, 0.05)
+    const xs = line.map(([x]) => x), zs = line.map(([, , z]) => z)
+    return [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)]
+  })
+  const wanted = [[91.7, 108, 42.95, 57.05], [86.5, 91.7, 43, 57]]
+  assert.equal(boxes.length, 2)
+  boxes.forEach((box, i) => box.forEach((value, k) => near(value, wanted[i][k])))
+  assert.deepEqual(errorLines(map, new Set(['g']), []), lines)
+  assert.deepEqual(errorLines(map, new Set(['g']), [], { item: 'g' }), [])
 })

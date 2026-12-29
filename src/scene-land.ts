@@ -1,18 +1,21 @@
 // The land of the picture: the flat board, and on it the hills with their colours by height and their contour lines.
-import { AlwaysDepth, BufferAttribute, BufferGeometry, Color, CustomBlending, Mesh, MeshBasicMaterial, OneFactor, PlaneGeometry, ShaderMaterial, Vector2 } from 'three'
+import { AlwaysDepth, BufferAttribute, BufferGeometry, Color, CustomBlending, Mesh, MeshBasicMaterial, OneFactor, PlaneGeometry, ShaderMaterial } from 'three'
 import type { IUniform, Material, Scene } from 'three'
 import { GRASS_SIZE } from './assets.ts'
 import { gridStep } from './camera.ts'
 import { lineOf } from './curve.ts'
 import type { Box, Point } from './curve.ts'
+import { flatArea } from './garage.ts'
 import { LAND_STEP, LAND_TILE, columnOf, keyOf, rowOf } from './ground.ts'
 import type { Ground } from './ground.ts'
 import { LIMITS } from './map-file.ts'
 import type { MapFile } from './map-file.ts'
 import { areaOf } from './walls.ts'
 
-const BASE_LAND = 200 // metres from the middle to each side, with nothing on it
-const MARGIN = 80 // the land goes this far past the last thing
+const SIDE = 200_000 // metres that a side has, and gets more
+const NEAR = 10_000 // this near to a side, it gets more
+/** How far a side is from 0 when its farthest thing is `far` away. */
+const sideOf = (far: number) => SIDE * Math.max(1, Math.floor((far + NEAR) / SIDE) + 1)
 
 // The flat parts and the hills are painted in this order without a look at the depth, then the depth of the board is written
 export const ORDER = { ground: -1000, hills: -990, picture: -950, grass: -900, drive: -850, contours: -820, road: -800, hole: -600, depth: -500, clear: -450, edge: 500, arrow: 1000 }
@@ -22,21 +25,26 @@ export const FLAT = { depthWrite: false, depthTest: false }
 // A wider gate or road is wrong in the map, which still opens: it must not make the land huge
 export const halfOf = (width: number) => Math.min(Math.max(width, 0), LIMITS.width) / 2
 
-/** Holds every object, wall, gate, road, grass square and hole, also one that lies off its road. */
+/** Holds the garage and every object, wall, gate, road, grass square, land corner and hole, also one that lies off its road. */
 export function landOf(map: MapFile, also: readonly Point[] = []): Box {
-  const { objects, walls, gates, roads, holes, grass = [] } = map
-  const land = { minX: -BASE_LAND, maxX: BASE_LAND, minZ: -BASE_LAND, maxZ: BASE_LAND }
+  const { objects, walls, gates, roads, holes, grass = [], land = [], garage } = map
+  // The farthest things to each side
+  const far = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 }
   const hold = (minX: number, maxX: number, minZ: number, maxZ: number) => {
-    land.minX = Math.min(land.minX, minX - MARGIN)
-    land.maxX = Math.max(land.maxX, maxX + MARGIN)
-    land.minZ = Math.min(land.minZ, minZ - MARGIN)
-    land.maxZ = Math.max(land.maxZ, maxZ + MARGIN)
+    far.minX = Math.min(far.minX, minX)
+    far.maxX = Math.max(far.maxX, maxX)
+    far.minZ = Math.min(far.minZ, minZ)
+    far.maxZ = Math.max(far.maxZ, maxZ)
   }
   const point = (x: number, z: number) => hold(x, x, z, z)
 
   for (const { x, z } of objects) point(x, z)
   for (const { x, z } of holes) point(x, z)
   for (const [x, z] of also) point(x, z)
+  if (garage) {
+    const { minX, maxX, minZ, maxZ } = flatArea(garage)
+    hold(minX, maxX, minZ, maxZ)
+  }
   for (const { x, z, width } of gates) hold(x - halfOf(width), x + halfOf(width), z - halfOf(width), z + halfOf(width))
   for (const wall of walls) {
     const { minX, maxX, minZ, maxZ } = areaOf(wall)
@@ -51,16 +59,22 @@ export function landOf(map: MapFile, also: readonly Point[] = []): Box {
   for (const { plates } of grass) {
     for (const [column, row] of plates) hold(column * GRASS_SIZE, (column + 1) * GRASS_SIZE, row * GRASS_SIZE, (row + 1) * GRASS_SIZE)
   }
-  return land
+  for (const [column, row] of land) point(column * LAND_STEP, row * LAND_STEP)
+  return { minX: -sideOf(-far.minX), maxX: sideOf(far.maxX), minZ: -sideOf(-far.minZ), maxZ: sideOf(far.maxZ) }
 }
 
 // -- The flat board --
 
-// Dots and edge are in the paint of the board: no click finds them, and they stay as wide on the screen at each zoom
+// The dots are in the paint of the board: no click finds them, and they stay as wide on the screen at each zoom.
+// The board is huge, so only the part around the camera is drawn: a huge triangle has no precision for its dots
 const BOARD_VERTEX = `
+uniform float pixel;
 varying vec2 place;
 void main() {
   vec4 world = modelMatrix * vec4(position, 1.0);
+  // Farther from the middle of the picture than any screen is wide
+  float reach = 10000.0 * pixel;
+  world.xz = clamp(world.xz, cameraPosition.xz - reach, cameraPosition.xz + reach);
   place = world.xz;
   gl_Position = projectionMatrix * viewMatrix * world;
 }`
@@ -72,42 +86,27 @@ bool isDot( vec2 at ) {
   return max(off.x, off.y) < pixel;
 }`
 const BOARD_FRAGMENT = `
-uniform vec3 paper, dots, edge, angle;
+uniform vec3 paper, dots;
 uniform float apart, pixel;
-uniform vec2 low, high;
 varying vec2 place;
 ${IS_DOT}
 void main() {
-  // Pixels from the two nearest sides
-  vec2 inset = min(place - low, high - place) / pixel;
-  float near = min(inset.x, inset.y), far = max(inset.x, inset.y);
-  vec3 colour = isDot(place) ? dots : paper;
-  if (near < 1.0) colour = edge;
-  if (near < 3.0 && far < 16.0) colour = angle;
-  gl_FragColor = vec4(colour, 1.0);
+  gl_FragColor = vec4(isDot(place) ? dots : paper, 1.0);
   #include <colorspace_fragment>
 }`
 
-const PAPER = '#fdfefb'
+export const PAPER = '#fdfefb'
 
 /** The board, and the invisible plane that hides what is below it. */
 function createBoard(map: MapFile) {
   const uniforms = {
     paper: { value: new Color(PAPER) },
     dots: { value: new Color('#c9d3c6') },
-    edge: { value: new Color('#9fb0a3') },
-    angle: { value: new Color('#1f5c46') },
     apart: { value: 1 }, // metres between two dots
     pixel: { value: 1 }, // metres of one CSS pixel
-    low: { value: new Vector2() },
-    high: { value: new Vector2() },
   }
   let box = landOf(map)
-  const planeOf = ({ minX, maxX, minZ, maxZ }: Box) => {
-    uniforms.low.value.set(minX, minZ)
-    uniforms.high.value.set(maxX, maxZ)
-    return new PlaneGeometry(maxX - minX, maxZ - minZ).rotateX(-Math.PI / 2).translate((minX + maxX) / 2, 0, (minZ + maxZ) / 2)
-  }
+  const planeOf = ({ minX, maxX, minZ, maxZ }: Box) => new PlaneGeometry(maxX - minX, maxZ - minZ).rotateX(-Math.PI / 2).translate((minX + maxX) / 2, 0, (minZ + maxZ) / 2)
   const ground = new Mesh(planeOf(box), new ShaderMaterial({ uniforms, vertexShader: BOARD_VERTEX, fragmentShader: BOARD_FRAGMENT, ...FLAT }))
   ground.name = 'ground'
   ground.renderOrder = ORDER.ground

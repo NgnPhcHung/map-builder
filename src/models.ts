@@ -9,7 +9,7 @@ export const MODEL_FILES = ['nature.glb', 'grass.glb', 'wall.glb', 'road.glb', '
 export type ModelFile = (typeof MODEL_FILES)[number]
 
 /** shapes: nature, wall and road by mesh name, only position, color (both Float32, 3 numbers) and index.
- *  home: garage and house, already at their place in the world. */
+ *  home: garage and house around 0, 0, with the door to -z. */
 export type Models = { shapes: Map<string, BufferGeometry>; kit: Object3D; plants: ReadonlySet<string>; home: Group }
 
 type Read = (file: ModelFile) => Promise<ArrayBuffer>
@@ -49,7 +49,6 @@ export async function loadModels(read: Read): Promise<Models> {
   ])
 
   const home = new Group().add(garage, house)
-  home.position.set(8, 0, 21.5)
   home.rotation.y = Math.PI / 2
   home.traverse((object) => {
     if (!(object instanceof Mesh)) return

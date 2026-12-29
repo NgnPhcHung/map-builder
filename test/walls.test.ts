@@ -5,12 +5,13 @@ import type { Point } from '../src/curve.ts'
 import { createEditor, emptyMap } from '../src/editor.ts'
 import type { Editor } from '../src/editor.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
-import type { Wall } from '../src/map-file.ts'
+import type { Garage, Wall } from '../src/map-file.ts'
 import { areaOf, circleInArea, distanceToShape, onPiece, otherSide, placesOf } from '../src/walls.ts'
 
 const wall = (patch: Partial<Wall> = {}): Wall => ({ id: 'w', asset: 'Wall_Stone', x: 100, z: 100, turn: 0, pieces: ['Straight'], ...patch })
 const road = (z: number) => ({ id: 'r', surface: 'asphalt', width: 10, points: [[60, z], [160, z]] })
 const gate = { x: 0, z: 0, height: 0, turn: 0, width: 10 }
+const TODAY: Garage = { id: 'garage', x: 8, z: 21.5, turn: 0 }
 const found = (patch: object) => readMap({ ...emptyMap(), ...patch }).problems.filter(({ level }) => level === 'error').map(({ id, message }) => `${id} ${message}`)
 const close = (a: number, b: number, by = 1e-5) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`)
 const end = (row: Wall) => placesOf(row).at(-1)!
@@ -38,7 +39,7 @@ test('pieces and limits', () => {
   for (const piece of ['End_Start', 'End_Finish', 'Straight_A', 'Nothing']) assert.match(one({ pieces: [piece] })[0], /not allowed/)
   assert.deepEqual(one({ asset: 'Wall_Soil', pieces: ['Straight_A', 'Straight_B'] }), [])
   assert.match(one({ pieces: [] })[0], /1 piece or more/)
-  assert.match(one({ x: 1998 })[0], /from 0/)
+  assert.match(one({ x: LIMITS.coordinate - 2 })[0], /from 0/)
   assert.match(one({ pieces: Array(LIMITS.wallPieces + 1).fill('Straight') })[0], /more than 100 items/)
   assert.match(found({ walls: Array.from({ length: 21 }, (_, i) => wall({ id: `${i}`, pieces: Array(100).fill('Straight') })) })[0], /more than 2000 pieces/)
   const { x, z, turn, pieces, ...old } = wall()
@@ -60,8 +61,8 @@ test('road, solid object and garage: inside and just outside of the area', () =>
   assert.deepEqual(found({ walls, objects: [{ ...rock(102, 104), asset: 'Grass_Short_A' }] }), [])
   const gates = [{ id: 'a', ...gate }, { id: 'b', ...gate }]
   // The hill reaches back to z 8 from 8 - 8.56
-  assert.match(found({ walls: [wall({ x: 6, z: -0.5 })] })[0], /keep-free zone or the house/)
-  assert.deepEqual(found({ walls: [wall({ x: 6, z: -0.7 })] }), [])
+  assert.match(found({ walls: [wall({ x: 6, z: -0.5 })], garage: TODAY })[0], /keep-free zone or the house/)
+  assert.deepEqual(found({ walls: [wall({ x: 6, z: -0.7 })], garage: TODAY }), [])
   assert.deepEqual(found({ walls: [wall({ x: 6, z: -0.5 })], gates }), [])
 })
 

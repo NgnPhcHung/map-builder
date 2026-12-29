@@ -11,7 +11,7 @@ const crossing = (): Road[] => [
   { id: 'a', surface: 'asphalt', width: 10, points: [[-150, 0], [150, 0]] },
   { id: 'b', surface: 'asphalt', width: 10, points: [[0, -150], [0, 150]] },
 ]
-const mapOf = (roads = crossing()): BridgeMap => ({ roads, gates: [] })
+const mapOf = (roads = crossing()): BridgeMap => ({ roads })
 
 /** Takes requests as a worker does, and answers when the test says so. A warning tells that the answer came from here. */
 function fakeWorker() {
@@ -50,7 +50,7 @@ test('the worker starts at the first call, answers in order, and is asked once f
   assert.equal(requests.length, 2)
 })
 
-test('the land goes to the worker as one list of whole numbers that is handed over, and land or gates that change are asked again', () => {
+test('the land goes to the worker as one list of whole numbers that is handed over, and land or a garage that changes is asked again', () => {
   const { worker, requests, transfers } = fakeWorker()
   const find = createBridgeFinder(() => worker)
   const land: LandCorner[] = [[-3, 25, 0.1], [4, 0, -100], [500, -500, 33.3]]
@@ -62,14 +62,19 @@ test('the land goes to the worker as one list of whole numbers that is handed ov
   assert.deepEqual(unpackLand(requests[0].land!), land)
   assert.equal(find({ ...map }), first)
   find({ ...map, land: [...land] })
-  // A removed object builds the gate list anew: the same gates are not asked again
-  const again = { ...map, gates: [{ id: 'g', x: 0, z: 0, turn: 0, height: 0, width: 10 }] }
-  const gated = find(again)
-  assert.equal(find({ ...again, gates: [...again.gates] }), gated)
+  // The land under the garage is flat: a new one, also one that only moved, is asked again
+  const garage = { id: 'garage', x: 500, z: 500, turn: 0 }
+  const garaged = { ...map, garage }
+  const found = find(garaged)
+  assert.equal(find({ ...garaged }), found)
   assert.equal(requests.length, 3)
-  find({ roads: map.roads, gates: map.gates })
-  assert.equal(requests[3].land, undefined)
-  assert.deepEqual(transfers[3], [])
+  assert.deepEqual(requests[2].garage, garage)
+  find({ ...map, garage: { ...garage, x: 504 } })
+  assert.equal(requests.length, 4)
+  find({ roads: map.roads })
+  assert.equal(requests[4].land, undefined)
+  assert.equal(requests[4].garage, undefined)
+  assert.deepEqual(transfers[4], [])
 })
 
 test('an error of the worker: the calls that wait and all later ones are calculated on the page', async () => {

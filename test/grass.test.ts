@@ -6,10 +6,11 @@ import type { Point } from '../src/curve.ts'
 import { createEditor, emptyMap } from '../src/editor.ts'
 import type { Editor } from '../src/editor.ts'
 import { exportMap, openFile } from '../src/files.ts'
-import { HOUSE, KEEP_FREE, LIMITS, readMap } from '../src/map-file.ts'
-import type { Grass, GrassSquare, MapFile } from '../src/map-file.ts'
+import { garageArea } from '../src/garage.ts'
+import { LIMITS, readMap } from '../src/map-file.ts'
+import type { Garage, Grass, GrassSquare, MapFile } from '../src/map-file.ts'
 import { GRASS_RADIUS } from '../src/random.ts'
-import { areaOf, circleInArea } from '../src/walls.ts'
+import { areaOf, boxInArea, circleInArea, toWorld } from '../src/walls.ts'
 
 const seeded = (seed = 1) => () => (seed = (seed * 48271) % 2147483647) / 2147483647
 const start = (patch: Partial<MapFile> = {}, seed = 1) => {
@@ -85,7 +86,8 @@ test('save and open again gives the same squares and the same text', async () =>
 
 test('every wrong value gives one short problem, not one for each square', () => {
   const one = (plates: unknown, asset = 'Grass_Field_Low_A') => errors([{ asset, plates }])
-  assert.deepEqual(one([[-500, -500, 0], [499, 499, 3]]), [])
+  const past = LIMITS.coordinate / 4
+  assert.deepEqual(one([[-past, -past, 0], [past - 1, past - 1, 3]]), [])
 
   assert.match(errors('grass')[0], /must be a list/)
   assert.match(errors(null)[0], /must be a list/)
@@ -101,7 +103,7 @@ test('every wrong value gives one short problem, not one for each square', () =>
     assert.match(found[0], /\[column, row, turn\] in whole numbers/)
   }
   for (const turn of [-1, 4]) assert.match(one([[1, 1, turn]])[0], /turn must be 0, 1, 2 or 3/)
-  for (const [column, row] of [[500, 0], [-501, 0], [0, 500], [0, -501], [1e300, 0]]) assert.match(one([[column, row, 0]])[0], /more than 2000 m from 0/)
+  for (const [column, row] of [[past, 0], [-past - 1, 0], [0, past], [0, -past - 1], [1e300, 0]]) assert.match(one([[column, row, 0]])[0], new RegExp(`more than ${LIMITS.coordinate} m from 0`))
 
   for (const name of ['Grass_Field_High_Far', 'Grass_Plate_Low_Far', 'Grass_Field_High_C', 'Tree_Pine', '__proto__']) assert.deepEqual(one(squares(1000), name), [`unknown grass asset ${name}`])
   const entry = (asset: string, plates: GrassSquare[]) => ({ asset, plates })
@@ -289,9 +291,14 @@ test('grass goes over roads, not under walls', () => {
   assert.ok(refused > 0)
 })
 
+// The house and the keep-free zone of today's garage
+const TODAY: Garage = { id: 'garage', x: 8, z: 21.5, turn: 0 }
+const HOUSE = { minX: 0.95, maxX: 15.05, minZ: 13.2, maxZ: 29.5 }
+const KEEP_FREE = { minX: 1, maxX: 15, minZ: 8, maxZ: 13.2 }
+
 test('without gates no square touches the house or the keep-free zone, with gates it can', () => {
   const touches = (column: number, row: number) => [HOUSE, KEEP_FREE].some((box) => column * 4 <= box.maxX && column * 4 + 4 >= box.minX && row * 4 <= box.maxZ && row * 4 + 4 >= box.minZ)
-  const editor = start()
+  const editor = start({ garage: TODAY })
   click(editor, [8, 18], 'Field_Low', 30)
   const painted = cells(map(editor))
   for (let column = -3; column < 7; column++) for (let row = -1; row < 10; row++) if (Math.hypot(column * 4 + 2 - 8, row * 4 + 2 - 18) <= 30) assert.equal(painted.has(`${column} ${row}`), !touches(column, row), `${column} ${row}`)
@@ -304,8 +311,30 @@ test('without gates no square touches the house or the keep-free zone, with gate
   assert.ok(cells(map(open)).has('1 4'))
 })
 
+test('grass keeps out of a turned, far garage; without a garage the ground is free', () => {
+  const garage: Garage = { id: 'garage', x: 5000, z: -3000, turn: 0.5 }
+  const middleOfHouse = toWorld(garage, [0, 0])
+  const under = `${Math.floor(middleOfHouse[0] / 4)} ${Math.floor(middleOfHouse[1] / 4)}`
+  const editor = start({ garage })
+  click(editor, middleOfHouse, 'Field_Low', 30)
+  assert.ok(cells(map(editor)).size > 0 && !cells(map(editor)).has(under))
+  for (const cell of cells(map(editor)).keys()) {
+    const [column, row] = cell.split(' ').map(Number)
+    assert.ok(!boxInArea(garageArea(garage), { minX: column * 4, maxX: column * 4 + 4, minZ: row * 4, maxZ: row * 4 + 4 }), cell)
+  }
+  // Today's place is free for it
+  click(editor, middle(2, 5))
+  assert.ok(cells(map(editor)).has('2 5'))
+  const bare = start()
+  click(bare, middleOfHouse, 'Field_Low', 30)
+  assert.ok(cells(map(bare)).has(under))
+  click(bare, middle(2, 5))
+  assert.ok(cells(map(bare)).has('2 5'))
+})
+
 test('nothing past the edge of the map', () => {
-  for (const [corner, last] of [[[2000, 2000], '499 499'], [[-2000, -2000], '-500 -500'], [[9999, -9999], '499 -500']] as const) {
+  const edge = LIMITS.coordinate, past = edge / 4
+  for (const [corner, last] of [[[edge, edge], `${past - 1} ${past - 1}`], [[-edge, -edge], `${-past} ${-past}`], [[2 * edge, -2 * edge], `${past - 1} ${-past}`]] as const) {
     const editor = start()
     click(editor, [corner[0], corner[1]], 'Field_Low', 12)
     assert.ok(cells(map(editor)).has(last))
@@ -445,4 +474,29 @@ test('a painted High field has about 1 of 3 squares _B, other two-shape kinds ab
     const share = names.filter((name) => name.endsWith('_B')).length / names.length
     assert.ok(share >= min && share <= max, `${kind} ${share}`)
   }
+})
+
+// -- Far places --
+
+test('grass at -200 km and at +200 km does not mix', () => {
+  // [49999, 10000] had the same key as [50000, 0]
+  const editor = start({ grass: [{ asset: 'Grass_Field_Low_A', plates: [[49999, 10000, 0]] }] })
+  click(editor, middle(-50000, 0), 'Field_Low', 9)
+  const before = cells(map(editor))
+  assert.ok(before.has('-50000 0'))
+  click(editor, middle(50000, 0), 'Field_Low', 9)
+  assert.ok(cells(map(editor)).has('50000 0') && cells(map(editor)).has('49999 10000'))
+  click(editor, middle(50000, 0), 'Field_Low', 9, true)
+  assert.deepEqual(cells(map(editor)), before)
+})
+
+test('a move across 80 km erases the squares on its way only, in a short time', () => {
+  const editor = start({ grass: [{ asset: 'Grass_Field_Low_A', plates: [[10000, 10000, 0], [10000, 100, 0]] }] })
+  editor.setGrass({ radius: 1 })
+  const started = performance.now()
+  editor.press(middle(0, 0), 1, 0, true)
+  editor.paintTo(middle(20000, 20000))
+  editor.endDrag()
+  assert.ok(performance.now() - started < 2000, `${performance.now() - started} ms`)
+  assert.deepEqual([...cells(map(editor)).keys()], ['10000 100'])
 })

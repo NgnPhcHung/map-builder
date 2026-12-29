@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import type { Editor, Tool } from './editor.ts'
 import { DEGREES, NumberField } from './Panel.tsx'
 import type { Picture } from './picture-store.ts'
+import { MAX_RATIO, ratioOf } from './picture.ts'
 
 const PICTURE_TOOLS: [Tool, string][] = [['scale', 'Set scale'], ['picture', 'Move picture']]
 
@@ -46,6 +47,7 @@ export function PictureFields({ editor, picture, load }: { editor: Editor; pictu
                 {label}
               </button>
             ))}
+            <NumberField label='Map size 1 :' shown={ratioOf(loaded)} min={1} max={MAX_RATIO} commit={(ratio) => picture.setRatio(ratio)} />
             <NumberField label='Picture turn (degrees)' shown={loaded.place.turn * DEGREES} commit={(turn) => picture.turn(turn / DEGREES)} />
             <button type='button' onClick={picture.reset}>Reset place</button>
             <button

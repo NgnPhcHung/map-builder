@@ -12,6 +12,7 @@ import { GROUPS, familyOf, turnOfRoad } from '../src/items.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
 import { lengthOf, roadOfHole } from '../src/road-shape.ts'
+import { landOf } from '../src/scene-land.ts'
 import { areaOf } from '../src/walls.ts'
 
 let time = 0
@@ -50,6 +51,16 @@ test('a drawn road is one step, valid, with the default width', () => {
   assert.equal(editor.getSnapshot().canUndo, false)
   editor.redo()
   assert.deepEqual(roads(editor)[0].points, line)
+})
+
+test('a road to 195 km makes the board grow, and undo makes it small again', () => {
+  const editor = createEditor()
+  const start = landOf(editor.getSnapshot().map)
+  drawRoad(editor, [[0, 0], [195_000, 0]])
+  assert.equal(landOf(editor.getSnapshot().map).maxX, 400_000)
+  editor.undo()
+  assert.deepEqual(landOf(editor.getSnapshot().map), start)
+  assert.equal(start.maxX, 200_000)
 })
 
 test('double click ends the road without two equal points; one point is not kept', () => {
@@ -121,10 +132,13 @@ test('a drag back to the start is no step; points stay inside the limit', () => 
   editor.undo()
   assert.equal(roads(editor).length, 0)
   editor.redo()
-  click(editor, [0, -30])
-  editor.dragTo([9999, -9999])
-  editor.endDrag()
-  assert.deepEqual(roads(editor)[0].points[1], [LIMITS.coordinate, -LIMITS.coordinate])
+  const edge = LIMITS.coordinate
+  const far = createEditor()
+  drawRoad(far, [[edge - 100, 100 - edge], [edge - 40, 100 - edge]])
+  click(far, [edge - 40, 100 - edge])
+  far.dragTo([2 * edge, -2 * edge])
+  far.endDrag()
+  assert.deepEqual(roads(far)[0].points[1], [edge, -edge])
 })
 
 test('hit test: points first, then the surface', () => {
@@ -473,7 +487,7 @@ const asphalt = (id: string, width: number, points: RoadPoint[]): Road => ({ id,
 const crossing = [asphalt('lower', 10.6, [[-200, 0], [200, 0]]), asphalt('deck', 8, [[0, -200], [0, 200]])]
 const holesOn = (roads: Road[], random?: () => number) => {
   const editor = createEditor({ ...emptyMap(), roads }, random)
-  const { bridges } = bridgesOf({ roads: roads, gates: [] })
+  const { bridges } = bridgesOf({ roads: roads })
   editor.setTool('hole')
   let time = 0
   const press = (at: Point, seen?: Selection | null) => editor.press(at, 1, (time += 1000), false, seen, bridges)
@@ -593,7 +607,7 @@ const listOf = { object: 'objects', hole: 'holes', gate: 'gates', wall: 'walls' 
 test('preview gives what the next click adds, for each tool that places a thing', () => {
   const editor = onRoad()
   // The gate near the end of the road snaps to it; the last click is outside the map
-  const clicks: [keyof typeof listOf, Point][] = [['object', [10, 10]], ['hole', [3, -29]], ['gate', [59.5, -30.5]], ['gate', [0, -30]], ['wall', [20, 20]], ['object', [9999, 0]]]
+  const clicks: [keyof typeof listOf, Point][] = [['object', [10, 10]], ['hole', [3, -29]], ['gate', [59.5, -30.5]], ['gate', [0, -30]], ['wall', [20, 20]], ['object', [2 * LIMITS.coordinate, 0]]]
   for (const [tool, at] of clicks) {
     editor.setTool(tool)
     const found = editor.preview(at, 1)
@@ -638,7 +652,7 @@ test('the next object is rolled before the click, and anew after it, for another
 
 test('preview takes the road seen on the map and the bridges, as press does', () => {
   const { editor, press, holes } = holesOn(crossing)
-  const { bridges } = bridgesOf({ roads: crossing, gates: [] })
+  const { bridges } = bridgesOf({ roads: crossing })
   assert.equal(editor.preview([0, 0], 1, { road: 'lower' }, bridges), undefined)
   assert.equal(editor.preview([0, 8], 1, null, bridges), undefined)
   for (const [at, road] of [[[0, 0], 'deck'], [[12, 0], 'lower']] satisfies [Point, string][]) {
@@ -833,15 +847,16 @@ test('a second copy copies the new one, so copies make a row', () => {
 
 test('copy at the limit of the place goes to -x', () => {
   // The start of the wall would still be inside the limit at +x, but its last piece would not
-  const wall = wallAt('w', 1980, 50)
-  const editor = createEditor({ ...withThings(thing('o', 'Rock_Single_A', 1999, 0)), walls: [wall] })
+  const edge = LIMITS.coordinate
+  const wall = wallAt('w', edge - 20, 50)
+  const editor = createEditor({ ...withThings(thing('o', 'Rock_Single_A', edge - 1, 0)), walls: [wall] })
   editor.select('o')
   editor.copy()
-  assert.equal(editor.getSnapshot().map.objects[1].x, 1999 - (2 * 0.925 + 0.5))
+  assert.ok(Math.abs(editor.getSnapshot().map.objects[1].x - (edge - 1 - (2 * 0.925 + 0.5))) < 1e-6)
   editor.select('w')
   editor.copy()
   const { minX, maxX } = areaOf(wall)
-  assert.equal(editor.getSnapshot().map.walls[1].x, 1980 - (maxX - minX + 0.5))
+  assert.ok(Math.abs(editor.getSnapshot().map.walls[1].x - (edge - 20 - (maxX - minX + 0.5))) < 1e-6)
   assert.ok(readMap(editor.getSnapshot().map).problems.every(({ level }) => level !== 'error'))
 })
 
@@ -913,7 +928,8 @@ test('the notice "No room for a copy" goes away with Delete, for one thing and f
   // A road too short for a second hole, and two rocks too far apart for a second pair
   const one = createEditor({ ...emptyMap(), roads: [asphalt('a', 10.6, [[-1, -30], [1, -30]])], holes: [holeAt('h', 0, -30)] })
   one.select('h')
-  const group = createEditor(withThings(thing('a', 'Rock_Single_A', -1500, 0), thing('b', 'Rock_Single_A', 1500, 0)))
+  const apart = 0.75 * LIMITS.coordinate
+  const group = createEditor(withThings(thing('a', 'Rock_Single_A', -apart, 0), thing('b', 'Rock_Single_A', apart, 0)))
   group.choose(['a', 'b'])
   for (const [editor, text] of [[one, 'No room for a copy on this road'], [group, 'No room for a copy']] satisfies [Editor, string][]) {
     editor.copy()
@@ -924,7 +940,7 @@ test('the notice "No room for a copy" goes away with Delete, for one thing and f
 })
 
 test('the copy of a hole stays on the road of the first one, under a bridge and on it', () => {
-  const { bridges } = bridgesOf({ roads: crossing, gates: [] })
+  const { bridges } = bridgesOf({ roads: crossing })
   // The lower road goes along x under the deck, which is 8 m wide around x = 0
   for (const [id, hole] of [['lower', holeAt('h', -5, 0)], ['deck', holeAt('h', 0, -3, -Math.PI / 2)]] as const) {
     const editor = createEditor({ ...emptyMap(), roads: crossing, holes: [hole] })
@@ -949,20 +965,22 @@ const noCopy = (start: MapFile, id: string) => {
 }
 
 test('an object that fits on neither side of the limit gets no copy', () => {
-  // Only a file can hold such a scale: the copy would be 5.5 km away
-  for (const x of [-1999, 0, 1999]) noCopy(withThings(thing('o', 'Rock_Single_A', x, 0, 3000)), 'o')
+  // Only a file can hold such a scale: the copy would be further away than the map is wide
+  const edge = LIMITS.coordinate
+  for (const x of [1 - edge, 0, edge - 1]) noCopy(withThings(thing('o', 'Rock_Single_A', x, 0, 2 * edge)), 'o')
 })
 
 test('a wall that fits on neither side of the limit gets no copy', () => {
   // From a file, its last piece is already past the limit toward +Z or -Z, and so would be that of a copy
-  for (const way of [1, -1]) noCopy({ ...emptyMap(), walls: [{ ...wallAt('w', 0, 1999 * way), turn: -way * Math.PI / 2 }] }, 'w')
+  for (const way of [1, -1]) noCopy({ ...emptyMap(), walls: [{ ...wallAt('w', 0, (LIMITS.coordinate - 1) * way), turn: -way * Math.PI / 2 }] }, 'w')
 })
 
 test('the copy of a hole stays inside the limit, on a road that bulges past it', () => {
   // All points are inside; the curve between them is not
+  const edge = LIMITS.coordinate
   for (const way of [1, -1]) {
-    const road = asphalt('a', 10.6, [[1950 * way, -100], [1999 * way, 0], [1999 * way, 40]])
-    const at: Point = [1997.5 * way, -19]
+    const road = asphalt('a', 10.6, [[(edge - 50) * way, -100], [(edge - 1) * way, 0], [(edge - 1) * way, 40]])
+    const at: Point = [(edge - 2.5) * way, -19]
     const editor = createEditor({ ...emptyMap(), roads: [road], holes: [holeAt('h', at[0], at[1], turnOfRoad(road.points, at))] })
     editor.select('h')
     for (let i = 0; i < 6; i++) editor.copy()
@@ -1133,9 +1151,11 @@ test('another selection in the middle of extending ends it too', () => {
 
 test('extending past a limit of points or length gives the notice, and the road is not broken', () => {
   const long = Array.from({ length: LIMITS.roadPoints }, (_, i): RoadPoint => [i * 2 - 500, 0])
+  // 25 parts from one side to the other are the whole length
+  const side = LIMITS.length / 50
   for (const [points, at, notice] of [
     [long, [600, 0], `No more than ${LIMITS.roadPoints} points in one road`],
-    [Array.from({ length: 26 }, (_, i): RoadPoint => [i % 2 ? 1000 : -1000, i]), [-1500, 0], `Roads can be ${LIMITS.length} m long together`],
+    [Array.from({ length: 26 }, (_, i): RoadPoint => [i % 2 ? side : -side, i]), [-side - 500, 0], `Roads can be ${LIMITS.length} m long together`],
   ] as const) {
     const start = { ...emptyMap(), roads: [asphalt('a', 10.6, [...points])] }
     const editor = createEditor(start)
@@ -1223,14 +1243,15 @@ test('a click on a chosen object keeps the choice; a drag back to the start is n
 })
 
 test('a dragged group stops at the limit of the map and keeps its distances', () => {
-  const editor = createEditor(withThings(thing('a', 'Rock_Single_A', 1990, -1990), thing('b', 'Rock_Single_A', 1995.3, -1980)))
+  const edge = LIMITS.coordinate
+  const editor = createEditor(withThings(thing('a', 'Rock_Single_A', edge - 10, 10 - edge), thing('b', 'Rock_Single_A', edge - 4.7, 20 - edge)))
   editor.choose(['a', 'b'])
-  editor.press([1990, -1990], 1, 0)
-  editor.dragTo([2500, -2500])
+  editor.press([edge - 10, 10 - edge], 1, 0)
+  editor.dragTo([edge + 500, -edge - 500])
   editor.endDrag()
   const [a, b] = editor.getSnapshot().map.objects
-  assert.deepEqual([b.x, a.z], [2000, -2000])
-  assert.ok(Math.abs(b.x - a.x - 5.3) < 1e-9 && Math.abs(b.z - a.z - 10) < 1e-9)
+  assert.deepEqual([b.x, a.z], [edge, -edge])
+  assert.ok(Math.abs(b.x - a.x - 5.3) < 1e-6 && Math.abs(b.z - a.z - 10) < 1e-6)
   assert.ok(readMap(editor.getSnapshot().map).problems.every(({ level }) => level !== 'error'))
 })
 
@@ -1251,13 +1272,14 @@ test('a copy of a group: new ids, all beside the group, chosen, one undo step', 
 })
 
 test('a copy of a group at the limit of the map goes to -x, and with no room on both sides to nowhere', () => {
-  const editor = createEditor(withThings(thing('a', 'Rock_Single_A', 1990, 0), thing('b', 'Rock_Single_A', 1998, 0)))
+  const edge = LIMITS.coordinate
+  const editor = createEditor(withThings(thing('a', 'Rock_Single_A', edge - 10, 0), thing('b', 'Rock_Single_A', edge - 2, 0)))
   editor.choose(['a', 'b'])
   editor.copy()
   const [a, b, c, d] = editor.getSnapshot().map.objects
-  assert.ok(Math.abs(a.x - c.x - 10.35) < 1e-9 && Math.abs(d.x - c.x - (b.x - a.x)) < 1e-9)
+  assert.ok(Math.abs(a.x - c.x - 10.35) < 1e-6 && Math.abs(d.x - c.x - (b.x - a.x)) < 1e-6)
 
-  const wide = createEditor(withThings(thing('a', 'Rock_Single_A', -1500, 0), thing('b', 'Rock_Single_A', 1500, 0)))
+  const wide = createEditor(withThings(thing('a', 'Rock_Single_A', -0.75 * edge, 0), thing('b', 'Rock_Single_A', 0.75 * edge, 0)))
   wide.choose(['a', 'b'])
   wide.copy()
   const { map, notice, canUndo, chosen } = wide.getSnapshot()
@@ -1355,14 +1377,15 @@ test('a slanted row ends at the limit of the map, on the pulled line', () => {
   const editor = createEditor(emptyMap(), seeded())
   editor.setTool('row')
   editor.setRowGap(20)
-  editor.press([1900, -60], 1, (time += 1000))
-  editor.paintTo([2400, 40])
+  const from = LIMITS.coordinate - 100
+  editor.press([from, -60], 1, (time += 1000))
+  editor.paintTo([from + 500, 40])
   editor.endDrag()
   const { objects } = editor.getSnapshot().map
-  // 1 m of z for each 5 m of x; the next object would stand at x = 2017
+  // 1 m of z for each 5 m of x; the next object would stand 17 m past the limit
   assert.equal(objects.length, 6)
   for (const { x, z } of objects) {
-    assert.ok(Math.abs(z - (-60 + (x - 1900) / 5)) < 1e-6, `${x} ${z}`)
+    assert.ok(Math.abs(z - (-60 + (x - from) / 5)) < 1e-6, `${x} ${z}`)
     assert.ok(x <= LIMITS.coordinate && Math.abs(z) <= LIMITS.coordinate, `${x} ${z}`)
   }
 })
@@ -1612,8 +1635,11 @@ test('a drag past the limit of all points: the road has the points up to there, 
 })
 
 /** An editor whose map leaves `left` metres of the length of all roads. */
-const withRoom = (left: number) =>
-  createEditor({ ...emptyMap(), roads: Array.from({ length: 13 }, (_, i) => asphalt(`r${i}`, 4, [[-2000, -100 - i * 20], [i < 12 ? 2000 : -left, -100 - i * 20]])) })
+const withRoom = (left: number) => {
+  // 12 roads of 2 halves and 1 road of 1 half are the whole length
+  const half = LIMITS.length / 25
+  return createEditor({ ...emptyMap(), roads: Array.from({ length: 13 }, (_, i) => asphalt(`r${i}`, 4, [[-half, -100 - i * 20], [i < 12 ? half : -left, -100 - i * 20]])) })
+}
 const TOO_LONG = `Roads can be ${LIMITS.length} m long together`
 
 test('a drag past the limit of length: the road ends at the last place still allowed, and the message stays', () => {
@@ -1659,12 +1685,19 @@ test('at the limit of length the shown road stays as it is, on a bend and on a c
 })
 
 test('a drag out of the map runs along its border, with no point outside', () => {
-  const editor = createEditor()
-  editor.setTool('asphalt')
-  drag(editor, [[1900, 0], [2500, 0], [2500, 500], [2500, 3000], [-3000, 3000]])
-  editor.endDrag()
-  // With a point 21 m before and after each corner that has a long part beside it
-  assert.deepEqual(roadPointsOf(editor), [[[1900, 0], [1979, 0], [2000, 0], [2000, 21], [2000, 1979], [2000, 2000], [1979, 2000], [-2000, 2000]]])
+  // Near two far corners of the map: along a whole border a road would be too long
+  const edge = LIMITS.coordinate
+  const low = edge - 2000
+  for (const way of [1, -1]) {
+    const to = ([x, z]: Point): Point => [x * way, z * way]
+    const editor = createEditor()
+    editor.setTool('asphalt')
+    drag(editor, ([[edge - 100, low], [edge + 500, low], [edge + 500, low + 500], [edge + 500, edge + 1000], [edge - 4000, edge + 1000]] satisfies Point[]).map(to))
+    editor.endDrag()
+    // With a point 21 m before and after each corner that has a long part beside it
+    const kept: Point[] = [[edge - 100, low], [edge - 21, low], [edge, low], [edge, low + 21], [edge, edge - 21], [edge, edge], [edge - 21, edge], [edge - 4000, edge]]
+    assert.deepEqual(roadPointsOf(editor), [kept.map(to)], `${way}`)
+  }
 })
 
 test('a drag back to its start, or with equal places: no two equal points next to each other', () => {
@@ -1825,4 +1858,252 @@ test('the height field and the arrow go to -100 only with "Own height"', () => {
   assert.equal(heightOf(roads(editor)[0].points[1]), -100)
   editor.setHeight(-101)
   assert.equal(editor.getSnapshot().notice, 'Height must be from -100 to 100')
+})
+
+test('an object can be placed 300 km from the start', () => {
+  const editor = createEditor()
+  editor.setTool('object')
+  click(editor, [300000, 0])
+  assert.equal(editor.getSnapshot().map.objects[0].x, 300000)
+})
+
+// -- Many roads at once: addRoads and placeRoads --
+
+/** A straight road of `length` metres in the row `row`. */
+const found = (id: string, row: number, length = 10) => asphalt(id, 12, [[0, row * 30], [length, row * 30]])
+const founds = (count: number) => Array.from({ length: count }, (_, i) => found(`f${i}`, i))
+const ids = (list: readonly Road[]) => list.map(({ id }) => id)
+
+test('addRoads is one undo step', () => {
+  const editor = createEditor()
+  assert.deepEqual(editor.addRoads(founds(12)), founds(12))
+  assert.deepEqual(roads(editor), founds(12))
+  editor.undo()
+  assert.deepEqual([roads(editor), editor.getSnapshot().canUndo], [[], false])
+  editor.redo()
+  assert.deepEqual(roads(editor), founds(12))
+})
+
+test('addRoads takes the roads in their order up to the limits', () => {
+  assert.deepEqual(ids(createEditor().addRoads(founds(130))), ids(founds(LIMITS.roads)))
+  const nearly = createEditor({ ...emptyMap(), roads: Array.from({ length: 95 }, (_, i) => found(`old${i}`, -i - 1)) })
+  assert.deepEqual(ids(nearly.addRoads(founds(130))), ids(founds(5)))
+  assert.equal(roads(nearly).length, 100)
+  const long = [found('a', 0, LIMITS.length - 100), found('b', 1, 200), found('c', 2, 50)]
+  assert.deepEqual(ids(createEditor().addRoads(long)), ['a', 'c'])
+})
+
+test('addRoads leaves out a road with too many points or a point too far; with none left there is no step', () => {
+  const many = asphalt('many', 12, Array.from({ length: LIMITS.roadPoints + 1 }, (_, i): RoadPoint => [i, 0]))
+  const far = asphalt('far', 12, [[LIMITS.coordinate, 0], [LIMITS.coordinate + 1, 0]])
+  const editor = createEditor()
+  assert.deepEqual(editor.addRoads([many, far]), [])
+  assert.deepEqual([roads(editor), editor.getSnapshot().canUndo], [[], false])
+  assert.deepEqual(ids(editor.addRoads([many, found('a', 0), far])), ['a'])
+})
+
+test('placeRoads moves the roads in one step; past a limit nothing changes; gone ids are no step', () => {
+  const editor = createEditor()
+  editor.addRoads(founds(2))
+  const start = editor.getSnapshot().map
+  const to = (x: number) => (road: Road): Road => ({ ...road, points: [[0, 0], [x, 0]] })
+  assert.equal(editor.placeRoads(['f0', 'f1'], to(LIMITS.length)), TOO_LONG)
+  const away = (road: Road): Road => ({ ...road, points: [[LIMITS.coordinate, 0], [LIMITS.coordinate + 1, 0]] })
+  assert.equal(editor.placeRoads(['f0'], away), `A road point is more than ${LIMITS.coordinate} m from 0`)
+  assert.equal(editor.placeRoads(['gone'], to(20)), undefined)
+  assert.equal(editor.getSnapshot().map, start)
+  assert.equal(editor.placeRoads(['f0', 'gone'], to(20)), undefined)
+  assert.deepEqual(roads(editor).map(({ points }) => points[1]), [[20, 0], [10, 30]])
+  editor.undo()
+  assert.equal(editor.getSnapshot().map, start)
+  editor.undo()
+  assert.equal(editor.getSnapshot().canUndo, false)
+})
+
+test('addRoads during a drag of an object and during a road by hand keeps both, in separate steps', () => {
+  const dragged = createEditor({ ...emptyMap(), objects: [rock('o', 0, 0)] })
+  dragged.press([0, 0], 1, 0, false, { item: 'o' })
+  dragged.dragTo([5, 5])
+  dragged.addRoads(founds(2))
+  assert.deepEqual([dragged.getSnapshot().map.objects[0].x, roads(dragged).length], [5, 2])
+  dragged.undo()
+  assert.deepEqual([dragged.getSnapshot().map.objects[0].x, roads(dragged).length], [5, 0])
+
+  const drawn = createEditor()
+  drawn.setTool('asphalt')
+  drag(drawn, [[0, 500], [40, 500], [80, 500]])
+  drawn.addRoads(founds(2))
+  assert.equal(roads(drawn).length, 3)
+  drawn.undo()
+  assert.equal(roads(drawn).length, 1)
+})
+
+test('addRoads keeps a place for the road that is being drawn', () => {
+  const editor = createEditor()
+  editor.setTool('asphalt')
+  click(editor, [0, -500])
+  click(editor, [50, -500])
+  assert.equal(editor.addRoads(founds(130)).length, LIMITS.roads - 1)
+  editor.finish()
+  assert.equal(roads(editor).length, LIMITS.roads)
+})
+
+test('placeRoads counts the road that is being drawn or extended', () => {
+  const long = (road: Road): Road => ({ ...road, points: [[0, 0], [LIMITS.length - 100, 0]] })
+  const drawn = createEditor()
+  drawn.addRoads(founds(1))
+  drawn.setTool('asphalt')
+  click(drawn, [0, 500])
+  click(drawn, [5000, 500])
+  const extended = createEditor({ ...emptyMap(), roads: [found('f0', 0), found('old', 1)] })
+  extended.select('old')
+  extended.extend('end')
+  click(extended, [5000, 30])
+  for (const editor of [drawn, extended]) {
+    const { map, draft } = editor.getSnapshot()
+    assert.equal(editor.placeRoads(['f0'], long), TOO_LONG)
+    assert.equal(editor.getSnapshot().map, map)
+    assert.deepEqual(editor.getSnapshot().draft, draft)
+  }
+})
+
+test('placeRoads of the road that is being extended finishes it first, so that all its points move', () => {
+  const editor = createEditor({ ...emptyMap(), roads: [asphalt('a', 8, [[0, 0], [100, 0]])] })
+  editor.press([50, 0], 1, (time += 1000))
+  editor.extend('end')
+  click(editor, [150, 0])
+  editor.placeRoads(['a'], (road) => ({ ...road, points: road.points.map(([x, z]): RoadPoint => [x, z + 1000]) }))
+  assert.deepEqual(points(editor), [[0, 1000], [100, 1000], [150, 1000]])
+  assert.deepEqual(editor.getSnapshot().draft, [])
+})
+
+// -- Garage --
+
+const garageOf = (editor: Editor) => editor.getSnapshot().map.garage
+/** Undoes until nothing is left and says how many steps that were. */
+const undos = (editor: Editor) => {
+  let count = 0
+  for (; editor.getSnapshot().canUndo; count++) editor.undo()
+  return count
+}
+const gates = () => [gateAt('g', -40), gateAt('f', 40)]
+/** The garage put at (100, 200) with the tool, and chosen. */
+const withGarage = () => {
+  const editor = createEditor()
+  editor.setTool('garage')
+  click(editor, [100, 200])
+  return editor
+}
+
+test('a new map has no garage', () => {
+  assert.equal(emptyMap().garage, undefined)
+  assert.equal(Object.hasOwn(emptyMap(), 'garage'), false)
+})
+
+test('the garage tool puts the one garage and chooses it; the next click moves it and keeps its turn', () => {
+  const editor = withGarage()
+  const { id } = garageOf(editor)!
+  assert.deepEqual(garageOf(editor), { id, x: 100, z: 200, turn: 0 })
+  assert.deepEqual(editor.getSnapshot().selection, { item: id })
+  editor.setItem({ turn: 1.5 })
+  click(editor, [300, 0])
+  assert.deepEqual(garageOf(editor), { id, x: 300, z: 0, turn: 1.5 })
+  assert.deepEqual(editor.getSnapshot().selection, { item: id })
+  assert.equal(undos(editor), 3)
+  assert.equal(Object.hasOwn(editor.getSnapshot().map, 'garage'), false)
+})
+
+test('a click where the garage already stands is no undo step', () => {
+  const editor = withGarage()
+  click(editor, [100, 200])
+  assert.equal(undos(editor), 1)
+})
+
+test('drag, turn and delete of the garage are one undo step each, and there is no copy', () => {
+  const editor = withGarage()
+  const placed = garageOf(editor)!
+  editor.setTool('select')
+  click(editor, [100, 200])
+  assert.deepEqual(editor.getSnapshot().selection, { item: placed.id })
+  for (const x of [101, 103, 105]) editor.dragTo([x, 210])
+  editor.endDrag()
+  assert.deepEqual(garageOf(editor), { ...placed, x: 105, z: 210 })
+  editor.setItem({ turn: 2 })
+  const turned = { ...placed, x: 105, z: 210, turn: 2 }
+  assert.deepEqual(garageOf(editor), turned)
+  for (const turn of [2.1, 2.2, 0.5]) editor.dragTurn(turn)
+  editor.endDrag()
+  assert.deepEqual(garageOf(editor), { ...turned, turn: 0.5 })
+  const before = editor.getSnapshot().map
+  editor.copy()
+  assert.equal(editor.getSnapshot().map, before)
+  editor.remove()
+  assert.equal(Object.hasOwn(editor.getSnapshot().map, 'garage'), false)
+  assert.equal(editor.getSnapshot().selection, undefined)
+  editor.undo()
+  assert.deepEqual(garageOf(editor), { ...turned, turn: 0.5 })
+  editor.undo()
+  assert.deepEqual(garageOf(editor), turned)
+  editor.undo()
+  assert.deepEqual(garageOf(editor), { ...placed, x: 105, z: 210 })
+  editor.undo()
+  assert.deepEqual(garageOf(editor), placed)
+  editor.redo()
+  assert.deepEqual(garageOf(editor), { ...placed, x: 105, z: 210 })
+})
+
+test('a map has a garage or gates: each tool refuses with its own notice', () => {
+  const race = createEditor({ ...emptyMap(), gates: gates() })
+  const before = race.getSnapshot().map
+  race.setTool('garage')
+  assert.equal(race.preview([100, 200], 1), undefined)
+  click(race, [100, 200])
+  assert.equal(race.getSnapshot().map, before)
+  assert.equal(race.getSnapshot().notice, 'A map with gates has no garage')
+  assert.equal(race.getSnapshot().canUndo, false)
+
+  const home = withGarage()
+  const kept = home.getSnapshot().map
+  home.setTool('gate')
+  assert.equal(home.preview([0, -30], 1), undefined)
+  click(home, [0, -30])
+  assert.equal(home.getSnapshot().map, kept)
+  assert.equal(home.getSnapshot().notice, 'Delete the garage first: a map with gates has no garage')
+})
+
+test('a file with a garage and gates opens: the garage can be chosen and deleted there', () => {
+  const garage = { id: 'h', x: 100, z: 200, turn: 0 }
+  const editor = createEditor({ ...emptyMap(), gates: gates(), garage })
+  click(editor, [100, 200])
+  assert.deepEqual(editor.getSnapshot().selection, { item: 'h' })
+  editor.remove()
+  assert.equal(Object.hasOwn(editor.getSnapshot().map, 'garage'), false)
+  assert.equal(editor.getSnapshot().map.gates.length, 2)
+})
+
+test('random changes neither the place nor the turn of the garage, and its ghost stays', () => {
+  const editor = withGarage()
+  editor.setItem({ turn: 1.5 })
+  editor.setRandom(true)
+  assert.deepEqual(editor.preview([300, 0], 1), { kind: 'garage', index: 0, value: { ...garageOf(editor)!, x: 300, z: 0 } })
+  click(editor, [300, 0])
+  assert.deepEqual(garageOf(editor), { id: garageOf(editor)!.id, x: 300, z: 0, turn: 1.5 })
+})
+
+test('a road or a thing on the garage is taken before it; where nothing is seen, the garage is', () => {
+  const garage = { id: 'h', x: 100, z: 200, turn: 0 }
+  // Through the door zone, which is at z 186.5 to 191.7
+  const map = { ...emptyMap(), garage, roads: [asphalt('a', 4, [[60, 189], [140, 189]])], objects: [rock('r', 100, 200)] }
+  assert.deepEqual(hitTest(map, undefined, [100, 189], 1), { road: 'a' })
+  assert.deepEqual(hitTest(map, undefined, [100, 200], 1), { item: 'r' })
+  assert.deepEqual(hitTest(map, undefined, [105, 206], 1), { item: 'h' })
+  assert.equal(hitTest(map, undefined, [120, 200], 1), undefined)
+  // The 3D view does not pick the house: it says that nothing is under the mouse
+  const editor = createEditor(map)
+  assert.equal(editor.press([105, 206], 1, (time += 1000), false, null), 'item')
+  assert.deepEqual(editor.getSnapshot().selection, { item: 'h' })
+  editor.press([120, 200], 1, (time += 1000), false, null)
+  assert.equal(editor.getSnapshot().selection, undefined)
+  editor.select('h')
+  assert.deepEqual(editor.getSnapshot().selection, { item: 'h' })
 })

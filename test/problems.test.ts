@@ -56,6 +56,7 @@ test('the check runs after the last change and not while drawing; errors come fi
 // Each road crosses the other in the middle of 300 m: room for both ramps
 const crossing = (first: string, second: string): MapFile => ({
   ...emptyMap(),
+  garage: { id: 'garage', x: 8, z: 21.5, turn: 0 },
   roads: [
     { id: first, surface: 'asphalt', width: 10, points: [[-250, -60], [50, -60]] },
     { id: second, surface: 'asphalt', width: 10, points: [[-100, -210], [-100, 90]] },
@@ -163,7 +164,7 @@ test('a crossing that is too short gives a warning with the road id, after the e
   stop()
 })
 
-test('the bridges are asked again when the land or the gates change, and an answer for the old land is dropped', async (t) => {
+test('the bridges are asked again when the land or the garage changes, and an answer for the old land is dropped', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const map = crossing('a', 'b')
   const editor = createEditor(map)
@@ -179,7 +180,7 @@ test('the bridges are asked again when the land or the gates change, and an answ
   assert.deepEqual(checker.getSnapshot().bridges, [])
   assert.ok(checker.getSnapshot().problems.some(({ message }) => message === 'no bridge over road a: the land must be at 0 there'))
 
-  editor.replaceMap({ ...editor.getSnapshot().map, gates: [{ id: 'g', x: 500, z: 500, turn: 0, height: 0, width: 10 }] })
+  editor.replaceMap({ ...editor.getSnapshot().map, garage: { id: 'garage', x: 500, z: 500, turn: 0 } })
   t.mock.timers.tick(CHECK_DELAY)
   assert.equal(calls.length, 3)
   stop()

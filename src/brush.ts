@@ -3,8 +3,10 @@ import { ASSETS } from './assets.ts'
 import type { Asset } from './assets.ts'
 import { lineOf } from './curve.ts'
 import type { Point } from './curve.ts'
+import { garageArea } from './garage.ts'
+import { keyOf } from './ground.ts'
 import { newObject, shapesOf } from './items.ts'
-import { LIMITS, roadUnder, touchesGarage } from './map-file.ts'
+import { LIMITS, roadUnder } from './map-file.ts'
 import type { MapFile, MapObject } from './map-file.ts'
 import { areaOf, circleInArea } from './walls.ts'
 
@@ -43,7 +45,6 @@ const CELL = 4 // metres
 const ATTEMPTS = 150 // most places tried for one circle
 const PER_MOVE = 300 // shared by the circles of one long move
 const cellOf = (value: number) => Math.floor(value / CELL)
-const keyOf = (column: number, row: number) => column * 4096 + row
 
 /** What stands already, in a grid, so that a new place is checked against its neighbours only. */
 function createBodies() {
@@ -77,14 +78,14 @@ function createBodies() {
 }
 
 /** Says whether this body is off the roads, the walls and the garage place. */
-function createGround({ roads, walls, gates }: MapFile) {
+function createGround({ roads, walls, garage }: MapFile) {
   const lines = roads.map(({ width, points }) => ({ half: width / 2, line: lineOf(points) }))
   const areas = walls.map(areaOf)
   return (body: Body, at: Point) => {
     // A tree keeps its whole crown off the road, the others their footprint
     const reach = body.group === 'tree' ? body.crown + TREE_LEAN : body.r
     if (roadUnder(at, reach, lines) || areas.some((area) => circleInArea(area, at, reach))) return false
-    return gates.length > 0 || !touchesGarage(at, body.r)
+    return !garage || !circleInArea(garageArea(garage), at, body.r)
   }
 }
 

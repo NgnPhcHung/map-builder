@@ -1,10 +1,11 @@
-// The pure parts of objects, holes and gates.
+// The pure parts of objects, holes, gates and the garage.
 import { ASSETS, HOLES } from './assets.ts'
 import type { Asset } from './assets.ts'
 import { distanceToRoad, endsOf, lineOf, turnFrom } from './curve.ts'
 import type { Point, RoadPoint } from './curve.ts'
+import { garageArea } from './garage.ts'
 import { LIMITS } from './map-file.ts'
-import type { Gate, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
+import type { Gate, Garage, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { areaOf, distanceToShape } from './walls.ts'
 
 // The game measured its trees for seeds up to 59 (../buildrideroam/src/layout.ts)
@@ -100,9 +101,11 @@ export function hitGate(gate: Gate, at: Point, tolerance: number): boolean {
 
 export const hitWall = (wall: Wall, at: Point, tolerance: number): boolean => areaOf(wall).shapes.some((shape) => distanceToShape(at, shape) <= tolerance)
 
-export type Found = { kind: 'wall'; index: number; value: Wall } | { kind: 'object'; index: number; value: MapObject } | { kind: 'hole'; index: number; value: Hole } | { kind: 'gate'; index: number; value: Gate }
+export const hitGarage = (garage: Garage, at: Point, tolerance: number): boolean => garageArea(garage).shapes.some((shape) => distanceToShape(at, shape) <= tolerance)
 
-export function findItem({ objects, holes, gates, walls }: MapFile, id: string): Found | undefined {
+export type Found = { kind: 'garage'; index: number; value: Garage } | { kind: 'wall'; index: number; value: Wall } | { kind: 'object'; index: number; value: MapObject } | { kind: 'hole'; index: number; value: Hole } | { kind: 'gate'; index: number; value: Gate }
+
+export function findItem({ objects, holes, gates, walls, garage }: MapFile, id: string): Found | undefined {
   const same = (item: { id: string }) => item.id === id
   let index = objects.findIndex(same)
   if (index >= 0) return { kind: 'object', index, value: objects[index] }
@@ -112,4 +115,5 @@ export function findItem({ objects, holes, gates, walls }: MapFile, id: string):
   if (index >= 0) return { kind: 'gate', index, value: gates[index] }
   index = walls.findIndex(same)
   if (index >= 0) return { kind: 'wall', index, value: walls[index] }
+  if (garage && same(garage)) return { kind: 'garage', index: 0, value: garage }
 }

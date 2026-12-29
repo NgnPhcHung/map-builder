@@ -4,15 +4,19 @@ import { ASSETS } from '../src/assets.ts'
 import { ROW_GAP, TREE_LEAN, bodyOf, spacing } from '../src/brush.ts'
 import type { Density } from '../src/brush.ts'
 import { distanceToRoad, lineOf } from '../src/curve.ts'
+import type { Point } from '../src/curve.ts'
 import { createEditor, emptyMap } from '../src/editor.ts'
 import type { Editor } from '../src/editor.ts'
+import { garageArea } from '../src/garage.ts'
 import { familyOf } from '../src/items.ts'
-import { LIMITS, readMap, roadUnder, touchesGarage } from '../src/map-file.ts'
-import type { MapFile, MapObject } from '../src/map-file.ts'
+import { LIMITS, readMap, roadUnder } from '../src/map-file.ts'
+import type { Garage, MapFile, MapObject } from '../src/map-file.ts'
 import { areaOf, circleInArea } from '../src/walls.ts'
 
 const seeded = (seed = 1) => () => (seed = (seed * 48271) % 2147483647) / 2147483647
 const road: MapFile['roads'][number] = { id: 'r', surface: 'asphalt', width: 10, points: [[-60, 0], [60, 0]] }
+const TODAY: Garage = { id: 'garage', x: 8, z: 21.5, turn: 0 }
+const atGarage = (at: Point, radius: number, garage: Garage = TODAY) => circleInArea(garageArea(garage), at, radius)
 const start = (patch: Partial<MapFile> = {}, group: 'tree' | 'rock' | 'bush' | 'small' = 'tree', density: Density = 'normal', radius = 25) => {
   const editor = createEditor({ ...emptyMap(), roads: [road], ...patch }, seeded())
   editor.setTool('brush')
@@ -39,7 +43,7 @@ const spaced = (list: MapObject[], density: Density) => {
 test('every group and density: valid map, off the road and the garage, spaced, also after a second stroke', () => {
   for (const group of ['tree', 'rock', 'bush', 'small'] as const) {
     for (const density of ['thin', 'normal', 'dense'] as const) {
-      const editor = start({}, group, density)
+      const editor = start({ garage: TODAY }, group, density)
       stroke(editor)
       const first = objects(editor).length
       stroke(editor)
@@ -50,7 +54,7 @@ test('every group and density: valid map, off the road and the garage, spaced, a
         const known = ASSETS.get(asset)!
         assert.equal(known.group, group)
         assert.ok(scale >= known.minScale && scale <= known.maxScale)
-        assert.ok(!touchesGarage([x, z], known.radius * scale))
+        assert.ok(!atGarage([x, z], known.radius * scale))
         assert.ok(!roadUnder([x, z], known.radius * scale, [{ half: 5, line: lineOf(road.points) }]))
         if (known.crown) assert.ok(distanceToRoad([x, z], lineOf(road.points)) > 5 + known.crown * scale + TREE_LEAN)
       }
@@ -58,11 +62,31 @@ test('every group and density: valid map, off the road and the garage, spaced, a
   }
 })
 
-test('with gates the garage can be painted', () => {
+test('with gates there is no garage, and its old place can be painted', () => {
   const gate = { x: 0, z: 0, height: 0, turn: 0, width: 10 }
   const editor = start({ gates: [{ id: 'a', ...gate }, { id: 'b', ...gate }] }, 'small')
   stroke(editor)
-  assert.ok(objects(editor).some(({ x, z }) => touchesGarage([x, z], 0)))
+  assert.ok(objects(editor).some(({ x, z }) => atGarage([x, z], 0)))
+})
+
+test('nothing is put on a turned, far garage; without a garage the ground is free', () => {
+  const garage: Garage = { id: 'garage', x: 5000, z: -3000, turn: 0.5 }
+  const sweep = (editor: Editor) => {
+    editor.press([4975, -3000], 1, 0)
+    for (let x = 4975; x <= 5025; x += 2) editor.paintTo([x, -3000])
+    editor.endDrag()
+  }
+  const editor = start({ garage }, 'small', 'dense')
+  sweep(editor)
+  assert.ok(objects(editor).length > 0)
+  for (const { asset, x, z, scale } of objects(editor)) assert.ok(!atGarage([x, z], ASSETS.get(asset)!.radius * scale, garage))
+  const bare = start({}, 'small', 'dense')
+  sweep(bare)
+  assert.ok(objects(bare).some(({ x, z }) => atGarage([x, z], 0, garage)))
+  // Today's place is free: no rule still looks there
+  const today = start({ garage }, 'small', 'dense')
+  stroke(today)
+  assert.ok(objects(today).some(({ x, z }) => atGarage([x, z], 0)))
 })
 
 test('one stroke is one undo step, also when the tool changes; Escape removes it', () => {
@@ -172,7 +196,7 @@ test('a shorter or a turned line keeps the looks, and the first ones keep their 
 test('a row leaves a place empty on a road, a wall, another trunk and the garage place; the others do not move', () => {
   const wall = { id: 'w', asset: 'Wall_Stone', x: 40, z: -40, turn: Math.PI / 2, pieces: ['Straight', 'Straight'] }
   const trunk = { id: 't', asset: 'Tree_Banyan', x: -40, z: -30, turn: 0, scale: 1, seed: 0 }
-  const editor = row({ walls: [wall], objects: [trunk] }, 2)
+  const editor = row({ walls: [wall], objects: [trunk], garage: TODAY }, 2)
   for (const x of [-40, 8, 40]) pull(editor, [x, -50], [x, 50])
   const added = objects(editor).slice(1)
   for (const { asset, x, z, scale } of added) {
@@ -181,7 +205,7 @@ test('a row leaves a place empty on a road, a wall, another trunk and the garage
     assert.ok(distanceToRoad([x, z], lineOf(road.points)) > 5 + crown + TREE_LEAN)
     assert.ok(!circleInArea(areaOf(wall), [x, z], crown + TREE_LEAN))
     assert.ok(Math.hypot(x - trunk.x, z - trunk.z) >= r + bodyOf(trunk.asset, trunk.scale)!.r)
-    assert.ok(!touchesGarage([x, z], r))
+    assert.ok(!atGarage([x, z], r))
   }
   assert.ok(added.length > 60 && added.length < 3 * 51 - 15)
   for (const [atX, atZ] of [[trunk.x, trunk.z], [wall.x, wall.z], [-40, 0], [8, 20]]) assert.ok(!added.some(({ x, z }) => x === atX && z === atZ))
@@ -252,8 +276,9 @@ test('a row stops at the object limit with the message of the brush', () => {
 
 test('a row ends at the limit of the map', () => {
   const editor = row({}, 50)
-  pull(editor, [1900, -60], [3000, -60])
-  assert.deepEqual(places(editor), [[1900, -60], [1950, -60], [2000, -60]])
+  const edge = LIMITS.coordinate
+  pull(editor, [edge - 100, -60], [edge + 1000, -60])
+  assert.deepEqual(places(editor), [[edge - 100, -60], [edge - 50, -60], [edge, -60]])
 })
 
 test('the distance of a row is from 1 to 50 m; another value keeps the last one with a notice', () => {
@@ -266,4 +291,12 @@ test('the distance of a row is from 1 to 50 m; another value keeps the last one 
   }
   editor.setRowGap(1)
   assert.deepEqual([editor.getSnapshot().rowGap, editor.getSnapshot().notice], [1, ''])
+})
+
+test('a stroke at 200 km puts its objects there', () => {
+  const editor = start()
+  editor.press([200000, 0], 1, 0)
+  editor.endDrag()
+  assert.ok(objects(editor).length > 0)
+  assert.ok(objects(editor).every(({ x, z }) => Math.hypot(x - 200000, z) <= 25))
 })

@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { Ray, Raycaster, Vector3 } from 'three'
 import { bridgesOf } from '../src/bridges.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
+import { LIMITS } from '../src/map-file.ts'
 import { loadModels } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
 import { onGround, seenAt } from '../src/pick.ts'
@@ -53,7 +54,7 @@ test('a ray to a raised road finds its place on the map', () => {
 
 test('the lower road under a bridge, from the side; the upper road from above', () => {
   const roads = [road('low', [[-200, 0], [200, 0]]), road('high', [[0, -200], [0, 200]])]
-  assert.equal(bridgesOf({ roads: roads, gates: [] }).bridges[0].road, 'high')
+  assert.equal(bridgesOf({ roads: roads }).bridges[0].road, 'high')
   // Partly under the deck, so it stays on the lower road
   const scene = build(mapOf({ roads, holes: [pothole('h', 5.2, 0)] }))
   const hit = seenAt(scene, from([30, 2, 1], [2, 0, 1]))
@@ -145,7 +146,8 @@ test('after an update the ray finds the thing at its new place and not at the ol
 test('onGround: the place under a ray that goes straight down, where the file can hold it', () => {
   const at = (x: number, z: number) => onGround(new Ray(new Vector3(x, 1000, z), new Vector3(0, -1, 0)))
   assert.deepEqual(at(10, -20), [10, -20])
-  assert.deepEqual(at(1995, -2000), [1995, -2000])
-  assert.equal(at(2005, 0), undefined)
-  assert.equal(at(0, -2005), undefined)
+  const edge = LIMITS.coordinate
+  assert.deepEqual(at(edge - 5, -edge), [edge - 5, -edge])
+  assert.equal(at(edge + 5, 0), undefined)
+  assert.equal(at(0, -edge - 5), undefined)
 })

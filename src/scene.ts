@@ -14,7 +14,8 @@ import type { Ground } from './ground.ts'
 import { hasHeights } from './heights.ts'
 import { SEEDS } from './items.ts'
 import type { Found } from './items.ts'
-import type { Gate, Grass, Hole, MapFile, Road, Wall } from './map-file.ts'
+import { LIMITS } from './map-file.ts'
+import type { Garage, Gate, Grass, Hole, MapFile, Road, Wall } from './map-file.ts'
 import type { Models } from './models.ts'
 import type { Loaded } from './picture-store.ts'
 import { toWorld } from './picture.ts'
@@ -22,7 +23,7 @@ import type { Size } from './picture.ts'
 import { plant } from './plant.ts'
 import { edgesOf, lengthOf, metresOfHole, nearestOn, roadMesh, roadOfHole, topAt } from './road-shape.ts'
 import type { Colour, Point3, RoadMesh } from './road-shape.ts'
-import { createLand, FLAT, halfOf, ORDER } from './scene-land.ts'
+import { createLand, FLAT, halfOf, ORDER, PAPER } from './scene-land.ts'
 import { areaOf, distanceToShape, placesOf } from './walls.ts'
 import type { Shape } from './walls.ts'
 
@@ -30,7 +31,7 @@ export type MapScene = {
   scene: Scene
   /** Changes only what is different. */
   update: (map: MapFile, bridges: readonly Bridge[]) => void
-  /** Before each picture. `pixels`: CSS pixels for a metre. The dots and the edge of the board keep their size on the screen, the arrows of the gates a least size. */
+  /** Before each picture. `pixels`: CSS pixels for a metre. The dots of the board keep their size on the screen, the arrows of the gates a least size. */
   fit: (pixels: number) => void
   /** The screenshot that is traced: none when it is removed or hidden. To be called as soon as it changes. */
   picture: (loaded: Loaded<Size> | undefined) => void
@@ -60,14 +61,13 @@ const RAISED = 0.2
 const ARROW_COLOUR = '#7b1fa2'
 const ARROW_LENGTH = 4 // metres
 const ARROW_PIXELS = 24 // at least so long on the screen, so that the way is read from far away
-// A white board on a pale ground, as in the reel, and flat greens for the painted grass
-const OUTSIDE = '#eef1ea'
+// Flat greens for the painted grass
 const HIGH_GRASS = '#8fc05a', MIX_GRASS = '#a9cf72', LOW_GRASS = '#c3dd92'
 const GRASS_COLOURS: Record<GrassKind, string> = { Field_High: HIGH_GRASS, Plate_High: HIGH_GRASS, Field_Mix: MIX_GRASS, Plate_Mix: MIX_GRASS, Field_Low: LOW_GRASS, Plate_Low: LOW_GRASS }
 
 export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Models): MapScene {
   const scene = new Scene()
-  scene.background = new Color(OUTSIDE)
+  scene.background = new Color(PAPER)
   // From the south-west, as in the game
   const sun = new DirectionalLight('#ffe4c4', 2.6)
   sun.position.set(-41, 37.5, 50)
@@ -95,8 +95,8 @@ export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Mod
     things.update(sourcesOf(map, models), ground, moved)
     grass.update(map.grass)
     gates.update(map.gates, ground)
-    if (map.gates.length) home.removeFromParent()
-    else scene.add(home)
+    if (map.garage) scene.add(standAt(home, map.garage))
+    else home.removeFromParent()
   }
   update(map, bridges)
 
@@ -109,7 +109,7 @@ export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Mod
   const dispose = () => {
     // Frees the texture of the screenshot
     shot.update(undefined)
-    freeAll([scene, home], [...shot.shared, ...grass.shared, ...roads.shared(), ...holes.shared, ...gates.shared, ...ghost.shared, ...land.shared()])
+    freeAll([scene, home, ghost.home], [...shot.shared, ...grass.shared, ...roads.shared(), ...holes.shared, ...gates.shared, ...ghost.shared, ...land.shared()])
   }
   const fit = (pixels: number) => {
     land.fit(pixels)
@@ -647,7 +647,6 @@ function createGates(scene: Object3D) {
 function homeOf(home: Group): Object3D {
   const copy = home.clone()
   copy.name = 'home'
-  copy.position.y += HOME_LIFT
   // The drive lies flat on the ground. Its material is also on the house, so it gets its own
   const drive = copy.getObjectByName('House_Drive')
   if (drive instanceof Mesh && drive.material instanceof Material) {
@@ -655,6 +654,13 @@ function homeOf(home: Group): Object3D {
     drive.renderOrder = ORDER.drive
   }
   return copy
+}
+
+/** The model has its door to -z, as a garage with turn 0. */
+function standAt(home: Object3D, { x, z, turn }: Garage): Object3D {
+  home.position.set(x, HOME_LIFT, z)
+  home.rotation.y = Math.PI / 2 + turn
+  return home
 }
 
 // -- The thing at the mouse --
@@ -669,6 +675,12 @@ function createGhost(scene: Scene, models: Models) {
   const things = createThings(root, models, 'ghost-things')
   const holes = createHoles(root, models.shapes)
   const gates = createGates(root)
+  // The house is one model, so its ghost is a copy, with materials of its own to be half clear
+  const home = homeOf(models.home)
+  home.name = 'ghost-home'
+  home.traverse((part) => {
+    if (part instanceof Mesh && part.material instanceof Material) part.material = part.material.clone()
+  })
   // Half clear things are drawn after the depth plane, so a flat hole is tested against it and pulled in front of it
   Object.assign(holes.shared[0], { depthTest: true }, towardCamera(4))
 
@@ -683,11 +695,16 @@ function createGhost(scene: Scene, models: Models) {
     things.update(sourcesOf(only, models), ground, moved)
     holes.update(only, bridges, [], raised, ground, moved)
     gates.update(thing?.kind === 'gate' ? [thing.value] : [], ground)
+    if (thing?.kind === 'garage') {
+      root.add(standAt(home, thing.value))
+      // Above the hills that are there until the click. From straight above the height moves nothing
+      home.position.y += LIMITS.height
+    } else home.removeFromParent()
     root.traverse((object) => {
       if (object instanceof Mesh) for (const material of [object.material].flat()) Object.assign(material, HALF)
     })
   }
-  return { show, fit: gates.fit, shared: [...holes.shared, ...gates.shared] }
+  return { show, fit: gates.fit, home, shared: [...holes.shared, ...gates.shared] }
 }
 
 // -- Free the graphics card --

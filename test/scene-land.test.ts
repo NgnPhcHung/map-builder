@@ -11,12 +11,15 @@ import type { ModelFile } from '../src/models.ts'
 import { distanceToRoad, lineOf } from '../src/curve.ts'
 import type { Point } from '../src/curve.ts'
 import { buildScene } from '../src/scene.ts'
+import { landOf } from '../src/scene-land.ts'
 import { areaOf, distanceToShape } from '../src/walls.ts'
 
 const read = async (file: ModelFile) => new Uint8Array(await readFile(new URL('../public/models/' + file, import.meta.url))).buffer
 const models = await loadModels(read)
 
 const mapOf = (patch: Partial<MapFile> = {}): MapFile => ({ version: 1, id: 'test', gates: [], roads: [], objects: [], walls: [], holes: [], ...patch })
+// Where the fixed garage stood before the map had its own
+const TODAY = { id: 'garage', x: 8, z: 21.5, turn: 0 }
 const road = (id: string, points: Road['points'], patch: Partial<Road> = {}): Road => ({ id, surface: 'asphalt', width: 10.6, points, ...patch })
 const build = (map: MapFile) => buildScene(map, bridgesOf(map).bridges, models)
 const near = (actual: number, expected: number, within = 1e-4) => assert.ok(Math.abs(actual - expected) < within, `${actual} is not ${expected}`)
@@ -101,6 +104,7 @@ test('the hills are the squares with a corner away from 0, at the heights of the
 
 test('the hills lie on the whole board, and their contour lines over all that is painted', () => {
   const { scene, picture } = build(mapOf({
+    garage: TODAY,
     land: hill,
     roads: [road('r', [[-100, -50], [100, -50]])],
     holes: [{ id: 'h', asset: 'Road_Pothole', x: 0, z: -50, turn: 0 }],
@@ -129,17 +133,16 @@ test('the hills hide nothing: they only take the depth of the board away, so a p
   for (const name of ['paper', 'dots', 'apart', 'pixel']) assert.equal(hills.uniforms[name], board.uniforms[name], name)
 })
 
-test('the board reaches 80 m past the last corner that is not at 0', () => {
-  const { scene, update } = build(mapOf({ land: [[200, -150, -2]] }))
+test('a painted corner near a side makes the board grow', () => {
+  const { scene, update } = build(mapOf({ land: [[48_750, -48_750, -2]] }))
   const extent = () => {
     const position = meshOf(scene, 'ground').geometry.getAttribute('position')
     const at = Array.from({ length: position.count }, (_, i) => [position.getX(i), position.getZ(i)])
     return { maxX: Math.max(...at.map(([x]) => x)), minZ: Math.min(...at.map(([, z]) => z)) }
   }
-  assert.ok(extent().maxX >= 880 && extent().maxX < 900, `${extent().maxX}`)
-  assert.ok(extent().minZ <= -680 && extent().minZ > -700, `${extent().minZ}`)
+  assert.deepEqual(extent(), { maxX: 400_000, minZ: -400_000 })
   update(mapOf(), [])
-  assert.ok(extent().maxX <= 200)
+  assert.deepEqual(extent(), { maxX: 200_000, minZ: -200_000 })
 })
 
 test('objects, gates and unknown holes stand on the land', () => {
@@ -309,11 +312,19 @@ test('paint far from a raised road changes none of its edge lines', () => {
 
 // The smoothed base of a road goes up a little before the land does: here beside the garage, where the land stays at 0
 test('beside a hill a road draws no edge line where it is low and has no height of its own', () => {
-  const map = mapOf({ land: painted([9, -5], [20, 15], () => 6), roads: [road('r', [[-150, 18, 0], [-130, 18, 2], [-110, 18, 0], [150, 18, 0]])] })
+  const map = mapOf({ garage: TODAY, land: painted([9, -5], [20, 15], () => 6), roads: [road('r', [[-150, 18, 0], [-130, 18, 2], [-110, 18, 0], [150, 18, 0]])] })
   const ground = groundOf(map)
   // 5 cm is the lift of a line and 20 cm makes a road raised
   const isHigh = ({ x, y, z }: Vector3) => y - ground.landAt(x, z) > 0.25
   const level = edgesOfRoad(build(map).scene, 'r').filter(([from]) => from.x > -100)
   assert.ok(level.length > 0)
   assert.ok(level.every(([from, to]) => isHigh(from) || isHigh(to)))
+})
+
+test('the board holds a garage that is far from all else', () => {
+  const sides = (x: number) => landOf({ version: 1, id: 'test', gates: [], roads: [], objects: [], walls: [], holes: [], garage: { id: 'g', x, z: 0, turn: 0 } })
+  assert.ok(sides(50_000).maxX > 50_007)
+  // Near a side of the board, the side moves out
+  assert.equal(sides(195_000).maxX, 400_000)
+  assert.equal(sides(-195_000).minX, -400_000)
 })

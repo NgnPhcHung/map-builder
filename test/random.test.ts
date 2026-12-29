@@ -5,14 +5,18 @@ import { distanceToRoad, lineOf } from '../src/curve.ts'
 import type { Point } from '../src/curve.ts'
 import { createEditor, emptyMap } from '../src/editor.ts'
 import type { Editor, Tool } from '../src/editor.ts'
-import { readMap, roadUnder, touchesGarage } from '../src/map-file.ts'
-import type { MapFile } from '../src/map-file.ts'
+import { garageArea, wallAtGarage } from '../src/garage.ts'
+import { readMap, roadUnder } from '../src/map-file.ts'
+import type { Garage, MapFile } from '../src/map-file.ts'
 import { HOLE_COUNT, HOLE_RADIUS, RANDOM_RANGES, WALL_PIECES, nearestRoad } from '../src/random.ts'
-import { areaOf, areasOverlap, onPiece, placesOf } from '../src/walls.ts'
+import { areaOf, areasOverlap, circleInArea, onPiece, placesOf, toWorld } from '../src/walls.ts'
 
 const seeded = (seed = 1) => () => (seed = (seed * 48271) % 2147483647) / 2147483647
 const roadOf = (points: Point[]): MapFile['roads'][number] => ({ id: 'r', surface: 'asphalt', width: 10, points })
 const straight = roadOf([[-80, -40], [80, -40]])
+const TODAY: Garage = { id: 'garage', x: 8, z: 21.5, turn: 0 }
+const far: Garage = { id: 'garage', x: 5000, z: -3000, turn: 0.5 }
+const atGarage = (at: Point, radius: number, garage: Garage = TODAY) => circleInArea(garageArea(garage), at, radius)
 const start = (tool: Tool, patch: Partial<MapFile> = {}, seed = 1) => {
   const editor = createEditor({ ...emptyMap(), roads: [straight], ...patch }, seeded(seed))
   editor.setTool(tool)
@@ -25,7 +29,7 @@ const errors = (editor: Editor) => readMap(map(editor)).problems.filter(({ level
 test('a random click places objects inside the ranges, off the road and the garage, as one step', () => {
   for (const group of ['tree', 'rock', 'bush', 'small'] as const) {
     for (let seed = 1; seed <= 10; seed++) {
-      const editor = start('object', {}, seed * 999)
+      const editor = start('object', { garage: TODAY }, seed * 999)
       editor.setScatterGroup(group)
       editor.press([8, -28], 1, 0)
       const { objects } = map(editor)
@@ -35,7 +39,7 @@ test('a random click places objects inside the ranges, off the road and the gara
         const known = ASSETS.get(asset)!
         assert.equal(known.group, group)
         assert.ok(Math.hypot(x - 8, z + 28) <= radius[1])
-        assert.ok(!touchesGarage([x, z], known.radius * scale))
+        assert.ok(!atGarage([x, z], known.radius * scale))
         assert.ok(!roadUnder([x, z], known.radius * scale, [{ half: 5, line: lineOf(straight.points) }]))
       }
       assert.deepEqual(errors(editor), [])
@@ -48,13 +52,52 @@ test('a random click places objects inside the ranges, off the road and the gara
 
 test('a random click with no room adds nothing', () => {
   // A seed whose two circles stay where nothing is allowed
-  const editor = start('object', {}, 2)
+  const editor = start('object', { garage: TODAY }, 2)
   editor.press([8, 20], 1, 0)
   editor.setScatterGroup('small')
   editor.press([8, 20], 1, 1000)
   assert.equal(map(editor).objects.length, 0)
   assert.equal(editor.getSnapshot().canUndo, false)
   assert.match(editor.getSnapshot().notice, /No room/)
+})
+
+test('a random click keeps off a turned, far garage; without a garage the ground is free', () => {
+  const at = toWorld(far, [0, 0])
+  let onIt = 0
+  for (let seed = 1; seed <= 20; seed++) {
+    const editor = start('object', { garage: far }, seed * 999)
+    const bare = start('object', {}, seed * 999)
+    for (const one of [editor, bare]) {
+      one.setScatterGroup('small')
+      one.press(at, 1, 0)
+    }
+    for (const { asset, x, z, scale } of map(editor).objects) assert.ok(!atGarage([x, z], ASSETS.get(asset)!.radius * scale, far))
+    onIt += map(bare).objects.filter(({ x, z }) => atGarage([x, z], 0, far)).length
+  }
+  assert.ok(onIt > 0)
+})
+
+test('a random wall keeps out of a turned, far garage', () => {
+  // The click is between the road and the door side of the garage, so the hill of a wall goes to the garage
+  const road = roadOf([toWorld(far, [-60, -30]), toWorld(far, [60, -30])])
+  let onIt = 0
+  for (let seed = 1; seed <= 20; seed++) {
+    const editor = start('wall', { roads: [road], garage: far }, seed * 999)
+    const bare = start('wall', { roads: [road] }, seed * 999)
+    for (const one of [editor, bare]) one.press(toWorld(far, [0, -18]), 1, 0)
+    for (const wall of map(editor).walls) assert.ok(!wallAtGarage(far, areaOf(wall)))
+    onIt += map(bare).walls.filter((wall) => wallAtGarage(far, areaOf(wall))).length
+  }
+  assert.ok(onIt > 0)
+  // Today's place is free: the same click there puts walls on it
+  const today = roadOf([toWorld(TODAY, [-60, -30]), toWorld(TODAY, [60, -30])])
+  let there = 0
+  for (let seed = 1; seed <= 20; seed++) {
+    const editor = start('wall', { roads: [today], garage: far }, seed * 999)
+    editor.press(toWorld(TODAY, [0, -18]), 1, 0)
+    there += map(editor).walls.filter((wall) => wallAtGarage(TODAY, areaOf(wall))).length
+  }
+  assert.ok(there > 0)
 })
 
 test('a random stroke uses the shown brush and keeps the settings of the user', () => {

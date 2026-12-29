@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { Box3, Mesh, Vector3 } from 'three'
 import type { BufferGeometry } from 'three'
 import { ASSETS, GRASS, GRASS_SIZE, HOLES, WALL_KINDS, WALL_STEPS } from '../src/assets.ts'
-import { HOUSE } from '../src/map-file.ts'
+import { houseArea } from '../src/garage.ts'
 import { loadModels, loadPlates } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
 import { piecesOf } from '../src/walls.ts'
@@ -53,10 +53,15 @@ test('the shapes are in metres', () => {
 })
 
 test('the house stands on its place', () => {
-  const box = new Box3().setFromObject(home)
+  const HOUSE = houseArea({ id: 'garage', x: 8, z: 21.5, turn: 0 })
+  // The models are around 0, 0: the scene puts a copy at the place of the garage
+  assert.deepEqual([home.position.x, home.position.y, home.position.z], [0, 0, 0])
+  const placed = home.clone()
+  placed.position.set(8, 0, 21.5)
+  const box = new Box3().setFromObject(placed)
   for (const [got, want] of [[box.min.x, HOUSE.minX], [box.max.x, HOUSE.maxX], [box.max.z, HOUSE.maxZ]]) assert.ok(Math.abs(got - want) <= 0.6, `${got} is not ${want}`)
   // The roof and the flat drive reach further to the front than the house, so the door gives that side
-  const door = home.getObjectByName('House_Door_1')
+  const door = placed.getObjectByName('House_Door_1')
   assert.ok(door, 'House_Door_1 is not in the home')
   const front = new Box3().setFromObject(door).min.z
   assert.ok(Math.abs(front - HOUSE.minZ) <= 0.05, `${front} is not ${HOUSE.minZ}`)

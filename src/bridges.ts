@@ -257,7 +257,7 @@ function uneven(first: Measured, second: Measured, warned: Point[], ground: Grou
 }
 
 /** The bridges of the roads. A road later in the list goes over. */
-export function bridgesOf(map: Pick<MapFile, 'roads' | 'gates' | 'land'>): { bridges: Bridge[]; warnings: Warning[] } {
+export function bridgesOf(map: Pick<MapFile, 'roads' | 'garage' | 'land'>): { bridges: Bridge[]; warnings: Warning[] } {
   const ground = groundOf(map)
   // A road without length is not there to cross or touch
   const measured = map.roads.map(measure).filter(({ length }) => length > 0)

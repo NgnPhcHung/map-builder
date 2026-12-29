@@ -5,7 +5,7 @@ import type { Middle } from './view.ts'
 
 const HIGH = 1000 // metres: the camera above all that a map can hold, and the metres from top to bottom at zoom 1
 const CLOSEST = 4 // metres from top to bottom: a small stone can be placed
-const WIDEST = 10000 // a map of 4 x 4 km is seen
+const WIDEST = 500_000 // at most 500 km are seen
 
 /** The camera and the moves of it by mouse and finger. Without an element nothing is listened to. */
 export function createTopView(element: HTMLElement | null, start: Middle) {

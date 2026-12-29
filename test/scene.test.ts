@@ -10,6 +10,7 @@ import { bridgesOf } from '../src/bridges.ts'
 import { FLAT } from '../src/ground.ts'
 import type { Found } from '../src/items.ts'
 import type { GrassSquare, LandCorner, MapFile, Road } from '../src/map-file.ts'
+import { LIMITS } from '../src/map-file.ts'
 import { loadModels } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
 import { seenAt } from '../src/pick.ts'
@@ -21,13 +22,14 @@ import { topAt } from '../src/road-shape.ts'
 import { buildScene } from '../src/scene.ts'
 import { landOf } from '../src/scene-land.ts'
 import type { MapScene } from '../src/scene.ts'
-import { placesOf } from '../src/walls.ts'
+import { placesOf, toWorld as fromOwn } from '../src/walls.ts'
 
 const read = async (file: ModelFile) => new Uint8Array(await readFile(new URL('../public/models/' + file, import.meta.url))).buffer
 const models = await loadModels(read)
 
 const mapOf = (patch: Partial<MapFile> = {}): MapFile => ({ version: 1, id: 'test', gates: [], roads: [], objects: [], walls: [], holes: [], ...patch })
 const road = (id: string, points: Road['points'], patch: Partial<Road> = {}): Road => ({ id, surface: 'asphalt', width: 10.6, points, ...patch })
+const TODAY = { id: 'garage', x: 8, z: 21.5, turn: 0 }
 const build = (map: MapFile) => buildScene(map, bridgesOf(map).bridges, models)
 const near = (actual: number, expected: number, within = 1e-4) => assert.ok(Math.abs(actual - expected) < within, `${actual} is not ${expected}`)
 
@@ -135,6 +137,7 @@ test('a seed that is a fraction or negative is the shape of its whole positive p
 
 test('the flat parts are painted in the order of the map', () => {
   const { scene } = build(mapOf({
+    garage: TODAY,
     roads: [road('r1', [[-100, -50], [100, -50]]), road('r2', [[-100, -80], [100, -80]], { surface: 'dirt' })],
     holes: [{ id: 'h', asset: 'Road_Pothole', x: 0, z: -50, turn: 0 }],
     grass: [{ asset: 'Grass_Field_High_A', plates: [[10, 10, 0]] }],
@@ -245,7 +248,8 @@ test('painted grass is one flat colour for each kind, with no light on it', () =
   assert.deepEqual(kinds.map((_, i) => (ground.getColorAt(i, colour), colour.getHexString())), kinds.map(([, hex]) => hex))
 })
 
-test('the house only without gates, a frame for each gate', () => {
+test('the house only with a garage, a frame for each gate', () => {
+  assert.ok(!build(mapOf()).scene.getObjectByName('home'), 'no garage, no house')
   const gates = [{ id: 'g1', x: 50, z: 20, height: 0, turn: 0, width: 10 }, { id: 'g2', x: -50, z: 0, height: 2, turn: Math.PI / 2, width: 8 }]
   const { scene } = build(mapOf({ gates }))
   assert.equal(scene.getObjectByName('home'), undefined)
@@ -264,7 +268,7 @@ test('the house only without gates, a frame for each gate', () => {
 
 test('an empty map has a ground and a house', (t) => {
   const errors = t.mock.method(console, 'error')
-  const { scene } = build(mapOf())
+  const { scene } = build(mapOf({ garage: TODAY }))
   assert.equal(errors.mock.callCount(), 0)
   for (const name of ['ground', 'depth', 'home', 'House_Drive']) assert.ok(scene.getObjectByName(name), name)
   for (const name of ['things', 'grass-ground']) assert.equal(scene.getObjectByName(name), undefined, name)
@@ -280,8 +284,8 @@ test('a second scene from the same models is right, the models are not changed',
     return found
   }
   const material = materialOf(house()), y = models.home.position.y
-  build(mapOf()).dispose()
-  const drive = meshOf(build(mapOf()).scene, 'House_Drive')
+  build(mapOf({ garage: TODAY })).dispose()
+  const drive = meshOf(build(mapOf({ garage: TODAY })).scene, 'House_Drive')
   assert.equal(materialOf(drive).depthWrite, false)
   assert.notEqual(materialOf(drive), material)
   assert.equal(material.depthWrite, true)
@@ -320,7 +324,7 @@ test('dispose frees everything', () => {
     holes: [{ id: 'h1', asset: 'Road_Pothole', x: 0, z: -50, turn: 0 }, { id: 'h2', asset: 'Road_Pothole', x: 100, z: 300, turn: 0 }],
     grass: [{ asset: 'Grass_Field_High_A', plates: [[10, 10, 0], [30, 10, 0]] }],
   })
-  for (const map of [full, { ...full, gates: [{ id: 'g', x: 50, z: 20, height: 0, turn: 0, width: 10 }] }]) {
+  for (const map of [{ ...full, garage: TODAY }, { ...full, gates: [{ id: 'g', x: 50, z: 20, height: 0, turn: 0, width: 10 }] }]) {
     const { scene, update, dispose } = build(map)
     // After changes: more things than there was room for, then nothing, then the first map again
     for (const other of [base, mapOf(), map]) update(other, bridgesOf(other).bridges)
@@ -513,10 +517,10 @@ test('a hole that moved from a flat road to a deck', () => {
   same(base, { ...base, holes: [cross, up] })
 })
 
-test('the second gate went; the last gate went: the house is back', () => {
+test('the second gate went; the last gate went and a garage came: the house is back', () => {
   const [first, second] = base.gates
   same(base, { ...base, gates: [first] })
-  same({ ...base, gates: [first] }, { ...base, gates: [] })
+  same({ ...base, gates: [first] }, { ...base, gates: [], garage: TODAY })
   same(base, { ...base, gates: [first, { ...second, turn: 1, width: 12 }] })
 })
 
@@ -639,6 +643,7 @@ const ghosts = {
   wall: { kind: 'wall', index: 0, value: { id: 'w', asset: 'Wall_Soil', x: 20, z: 30, turn: 0.5, pieces: ['Straight_A'] } },
   hole: { kind: 'hole', index: 0, value: { id: 'h', asset: 'Road_Pothole', x: 0, z: 0, turn: 0 } },
   gate: { kind: 'gate', index: 0, value: { id: 'g', x: 30, z: 0, height: 0, turn: 0.3, width: 10 } },
+  garage: { kind: 'garage', index: 0, value: { id: 'garage', x: -40, z: 70, turn: 2 } },
 } satisfies Record<string, Found>
 const hill = road('hill', [[-50, 0, 4], [50, 0, 4]])
 
@@ -840,7 +845,7 @@ test('a bridge has edges from foot to foot, and they go with it', () => {
   const low = road('low', [[-200, 0], [200, 0]]), high = road('high', [[0, -200], [0, 200]])
   const { scene, update } = build(mapOf({ roads: [low, high] }))
   assert.equal(scene.getObjectByName('edges:low'), undefined)
-  const [{ from, to, ramp }] = bridgesOf({ roads: [low, high], gates: [] }).bridges
+  const [{ from, to, ramp }] = bridgesOf({ roads: [low, high] }).bridges
   const pieces = edgesIn(scene, 'high')
   near(Math.min(...pieces.map(({ a }) => a.z)), from - ramp - 200, 1)
   near(Math.max(...pieces.map(({ b }) => b.z)), to + ramp - 200, 1)
@@ -854,33 +859,47 @@ test('a bridge has edges from foot to foot, and they go with it', () => {
 
 // -- The board --
 
-const BASE_LAND = { minX: -200, maxX: 200, minZ: -200, maxZ: 200 }
+const START = { minX: -200_000, maxX: 200_000, minZ: -200_000, maxZ: 200_000 }
 const rockAt = (id: string, x: number, z: number, patch: { turn?: number; scale?: number; asset?: string } = {}) => ({ id, asset: 'Rock_Single_A', x, z, turn: 0, scale: 1, seed: 0, ...patch })
 
-test('the land is the base square, and larger around far things', () => {
-  assert.deepEqual(landOf(mapOf()), BASE_LAND)
-  assert.deepEqual(landOf(mapOf({ objects: [rockAt('a', 0, 0), rockAt('b', 400, 0)] })), { ...BASE_LAND, maxX: 480 })
-  const far: [Partial<MapFile>, number, number][] = [
-    [{ roads: [road('r', [[0, 0], [0, 500]])] }, 0, 500],
-    [{ roads: [road('one', [[-600, 0]])] }, -600, 0],
-    [{ walls: [{ id: 'w', asset: 'Wall_Soil', x: -400, z: 0, turn: 0, pieces: ['Straight_A'] }] }, -400, 0],
-    [{ gates: [{ id: 'g', x: 0, z: -300, height: 0, turn: 0, width: 10 }] }, 0, -300],
-    [{ holes: [{ id: 'h', asset: 'Road_Pothole', x: 300, z: 0, turn: 0 }] }, 300, 0],
-    [{ grass: [{ asset: 'Grass_Plate_Low_A', plates: [[100, -100, 0]] }] }, 404, -400],
+test('each side grows on its own when the map comes within 10 km', () => {
+  const sides = (points: [number, number][]) => landOf(mapOf({ objects: points.map(([x, z], i) => rockAt(String(i), x, z)) }))
+  assert.deepEqual(sides([]), START)
+  assert.deepEqual(sides([[189_000, 0]]), START)
+  assert.deepEqual(sides([[190_000, 0]]), { ...START, maxX: 400_000 })
+  assert.deepEqual(sides([[390_000, 0]]), { ...START, maxX: 600_000 })
+  assert.deepEqual(sides([[-190_000, 0]]), { ...START, minX: -400_000 })
+  assert.deepEqual(sides([[0, 190_000]]), { ...START, maxZ: 400_000 })
+  assert.deepEqual(sides([[0, -190_000]]), { ...START, minZ: -400_000 })
+})
+
+test('every kind of thing makes the board grow', () => {
+  const grown = { ...START, maxX: 400_000 }
+  const far: Partial<MapFile>[] = [
+    { roads: [road('r', [[0, 0], [195_000, 0]])] },
+    { walls: [{ id: 'w', asset: 'Wall_Soil', x: 195_000, z: 0, turn: 0, pieces: ['Straight_A'] }] },
+    { gates: [{ id: 'g', x: 195_000, z: 0, height: 0, turn: 0, width: 10 }] },
+    { holes: [{ id: 'h', asset: 'Road_Pothole', x: 195_000, z: 0, turn: 0 }] },
+    { grass: [{ asset: 'Grass_Plate_Low_A', plates: [[48_750, 0, 0]] }] },
+    { land: [[48_750, 0, 1]] },
+    { garage: { id: 'garage', x: 195_000, z: 0, turn: 0 } },
   ]
-  for (const [patch, x, z] of far) {
-    const { minX, maxX, minZ, maxZ } = landOf(mapOf(patch))
-    assert.ok(minX <= x - 80 && maxX >= x + 80 && minZ <= z - 80 && maxZ >= z + 80, `${x} ${z}: ${[minX, maxX, minZ, maxZ]}`)
-    assert.ok(minX <= -200 && maxX >= 200 && minZ <= -200 && maxZ >= 200)
-  }
+  for (const patch of far) assert.deepEqual(landOf(mapOf(patch)), grown, Object.keys(patch)[0])
+  // A corner of the screenshot
+  assert.deepEqual(landOf(mapOf(), [[195_000, 0]]), grown)
   // A road without points is in an opened file
-  assert.deepEqual(landOf(mapOf({ roads: [road('none', [])] })), BASE_LAND)
+  assert.deepEqual(landOf(mapOf({ roads: [road('none', [])] })), START)
+})
+
+test('the most land corners an opened file may have are counted', () => {
+  const land = Array.from({ length: LIMITS.land }, (_, i): LandCorner => [i === 0 ? 48_750 : 0, 0, 1])
+  assert.equal(landOf(mapOf({ land })).maxX, 400_000)
 })
 
 const extentOf = (mesh: Mesh) => new Box3().setFromBufferAttribute(new BufferAttribute(new Float32Array(mesh.geometry.getAttribute('position').array), 3))
 
-test('the board, the depth plane and the edge are as large as the land, also after a change', () => {
-  const far = mapOf({ objects: [rockAt('a', 400, -300)] })
+test('the board and the depth plane are as large as the land, also after a change', () => {
+  const far = mapOf({ objects: [rockAt('a', 195_000, -195_000)] })
   const { scene, update } = build(mapOf())
   for (const map of [mapOf(), far, mapOf()]) {
     update(map, [])
@@ -889,17 +908,15 @@ test('the board, the depth plane and the edge are as large as the land, also aft
       const { min, max } = extentOf(meshOf(scene, name))
       ;[min.x, max.x, min.y, max.y, min.z, max.z].forEach((value, i) => near(value, [minX, maxX, 0, 0, minZ, maxZ][i]))
     }
-    // The edge is painted at these places
-    const { low, high } = boardOf(scene).uniforms
-    assert.deepEqual([...low.value.toArray(), ...high.value.toArray()], [minX, minZ, maxX, maxZ])
   }
 })
 
 test('the land stays drawable when an opened file has a wrong width', () => {
   // The widest that the check of a file allows is 50, the least is 0
-  for (const [width, used] of [[1e39, 50], [-1e39, 0]]) {
-    const map = mapOf({ gates: [{ id: 'g', x: 400, z: 0, height: 0, turn: 0, width }], roads: [road('r', [[0, 0], [0, 500]], { width })] })
-    assert.deepEqual(landOf(map), { ...BASE_LAND, maxX: 480 + used / 2, maxZ: 580 + used / 2 })
+  // Each place grows the board only when its width is clamped: down to 50 from above, up to 0 from below
+  for (const [width, far] of [[1e39, 189_990], [-1e39, 190_000]]) {
+    const map = mapOf({ gates: [{ id: 'g', x: far, z: 0, height: 0, turn: 0, width }], roads: [road('r', [[0, 0], [0, far]], { width })] })
+    assert.deepEqual(landOf(map), { ...START, maxX: 400_000, maxZ: 400_000 })
     const { scene } = build(map)
     for (const name of ['ground', 'depth']) {
       const { min, max } = extentOf(meshOf(scene, name))
@@ -913,7 +930,7 @@ test('the board that a larger land replaces is freed', () => {
   const ground = meshOf(scene, 'ground').geometry
   let freed = 0
   ground.addEventListener('dispose', () => freed++)
-  update(mapOf({ objects: [rockAt('a', 400, 0)] }), [])
+  update(mapOf({ objects: [rockAt('a', 195_000, 0)] }), [])
   assert.equal(freed, 1)
   assert.equal(meshOf(scene, 'ground').geometry, meshOf(scene, 'depth').geometry)
 })
@@ -924,13 +941,14 @@ function boardOf(scene: Scene): ShaderMaterial {
   return material
 }
 
-test('the board is flat paper with dots and an edge on a plain ground, and nothing has a shadow', () => {
+test('the board is flat paper with dots and no edge, on a ground of the same colour, and nothing has a shadow', () => {
   const { scene } = build(mapOf({ objects: [rockAt('o', 10, 20)] }))
   const material = boardOf(scene)
-  for (const [name, colour] of [['paper', 'fdfefb'], ['dots', 'c9d3c6'], ['edge', '9fb0a3'], ['angle', '1f5c46']]) assert.equal(material.uniforms[name].value.getHexString(), colour, name)
+  for (const [name, colour] of [['paper', 'fdfefb'], ['dots', 'c9d3c6']]) assert.equal(material.uniforms[name].value.getHexString(), colour, name)
+  for (const name of ['edge', 'angle', 'low', 'high']) assert.equal(material.uniforms[name], undefined, name)
   assert.deepEqual([material.transparent, material.depthTest, material.depthWrite], [false, false, false])
   assert.ok(scene.background instanceof Color)
-  assert.equal(scene.background.getHexString(), 'eef1ea')
+  assert.equal(scene.background.getHexString(), 'fdfefb')
   for (const name of ['shadows', 'land', 'grass']) assert.equal(scene.getObjectByName(name), undefined, name)
 })
 
@@ -943,6 +961,11 @@ test('the dots are whole steps of metres apart, at least 24 pixels', () => {
     assert.equal(uniforms.apart.value, apart, `${pixels}`)
     assert.equal(uniforms.pixel.value, 1 / pixels)
   }
+})
+
+test('the board is drawn only around the camera, so that its dots stay sharp', () => {
+  // A triangle of 400 km has no precision for dots of a few millimetres
+  assert.match(boardOf(build(mapOf()).scene).vertexShader, /clamp\(world\.xz, cameraPosition\.xz - reach, cameraPosition\.xz \+ reach\)/)
 })
 
 test('a ray from above finds the same things as before, never the board', () => {
@@ -959,7 +982,7 @@ test('a ray from above finds the same things as before, never the board', () => 
   assert.deepEqual(above(-40, 35, 5), { item: 'g' })
   // Just past the rock
   assert.equal(above(31.2, 39), undefined)
-  // On a dot of the board, on its edge and outside it
+  // On a dot of the board and on places far from all things
   assert.equal(above(0, 0), undefined)
   assert.equal(above(-200, -200), undefined)
   assert.equal(above(-600, 600), undefined)
@@ -1055,22 +1078,22 @@ test('another place keeps the texture, another image gets a new one, and a hidde
   assert.deepEqual([scene.getObjectByName('picture'), freed], [undefined, 3])
 })
 
-test('the land holds the shown screenshot with 80 m around it, also after a change of the map', () => {
+test('the land holds the shown screenshot and grows for it, also after a change of the map', () => {
   const { scene, update, picture } = build(mapOf())
   const sides = () => {
     const { min, max } = extentOf(meshOf(scene, 'ground'))
     return [min.x, max.x, min.z, max.z]
   }
-  // 200 x 100 m around x 400, z -300
-  picture(loadedOf({ x: 400, z: -300 }))
-  assert.deepEqual(sides(), [-200, 580, -430, 200])
-  update(mapOf({ objects: [rockAt('a', -200, 0)] }), [])
-  assert.deepEqual(sides(), [-280, 580, -430, 200])
-  picture(loadedOf({ x: 400, z: -300 }, { shown: false }))
-  assert.deepEqual(sides(), [-280, 200, -200, 200])
-  picture(loadedOf({ x: 400, z: -300 }))
+  // 200 x 100 m around x 195 km, z -195 km
+  picture(loadedOf({ x: 195_000, z: -195_000 }))
+  assert.deepEqual(sides(), [-200_000, 400_000, -400_000, 200_000])
+  update(mapOf({ objects: [rockAt('a', -195_000, 0)] }), [])
+  assert.deepEqual(sides(), [-400_000, 400_000, -400_000, 200_000])
+  picture(loadedOf({ x: 195_000, z: -195_000 }, { shown: false }))
+  assert.deepEqual(sides(), [-400_000, 200_000, -200_000, 200_000])
+  picture(loadedOf({ x: 195_000, z: -195_000 }))
   picture(undefined)
-  assert.deepEqual(sides(), [-280, 200, -200, 200])
+  assert.deepEqual(sides(), [-400_000, 200_000, -200_000, 200_000])
 })
 
 test('a ray never finds the screenshot', () => {
@@ -1122,4 +1145,86 @@ test('the land moves the roads on it and their holes, and only them', () => {
   assert.equal(meshOf(scene, 'road:b:flat').geometry, kept)
   same(map, { ...map, land: plateau })
   same({ ...map, land: plateau }, map)
+})
+
+// -- The garage --
+
+function homeOf(scene: Scene) {
+  const found = scene.getObjectByName('home')
+  assert.ok(found)
+  return found
+}
+
+test('the house stands at the garage with its turn, the door on the side of the door zone, and follows a change', () => {
+  const garage = { id: 'garage', x: 100, z: -40, turn: 0.7 }
+  const { scene, update } = build(mapOf({ garage }))
+  const standsAt = (place: typeof garage) => {
+    const home = homeOf(scene)
+    near(home.position.x, place.x)
+    near(home.position.z, place.z)
+    near(home.rotation.y, Math.PI / 2 + place.turn)
+    scene.updateMatrixWorld(true)
+    const door = home.getObjectByName('House_Door_1')
+    assert.ok(door)
+    const middle = new Box3().setFromObject(door).getCenter(new Vector3())
+    const [x, z] = fromOwn(place, [0, -8.135])
+    near(middle.x, x, 0.1)
+    near(middle.z, z, 0.1)
+  }
+  standsAt(garage)
+  const moved = { ...garage, x: -300, z: 250, turn: 4 }
+  update(mapOf({ garage: moved }), [])
+  standsAt(moved)
+  update(mapOf(), [])
+  assert.equal(scene.getObjectByName('home'), undefined)
+  update(mapOf({ garage }), [])
+  standsAt(garage)
+})
+
+test('a garage that moved, turned or went leaves nothing at its old place, also under painted land and grass', () => {
+  const map = { ...base, land: [[2, 5, 3], [3, 5, 3], [-25, 30, 2]] satisfies LandCorner[] }
+  same({ ...map, garage: TODAY }, { ...map, garage: { ...TODAY, x: -100, z: 120, turn: 0.7 } })
+  same({ ...map, garage: TODAY }, { ...map, garage: { ...TODAY, turn: Math.PI / 2 } })
+  same({ ...map, garage: TODAY }, map)
+})
+
+test('the ghost of the garage is a half clear house at the mouse; the placed house stays solid', () => {
+  const { scene, ghost } = build(mapOf({ garage: TODAY }))
+  const materialsOf = (root: Object3D) => {
+    const found: Material[] = []
+    root.traverse((object) => {
+      if (object instanceof Mesh) found.push(...[object.material].flat())
+    })
+    return found
+  }
+  assert.deepEqual(ghostOf(scene), [])
+  // The glass of the model is half clear by itself, so the placed house is compared with how it was
+  const looks = () => materialsOf(homeOf(scene)).map(({ opacity, transparent }) => [opacity, transparent])
+  const before = looks()
+  ghost(ghosts.garage)
+  const shown = scene.getObjectByName('ghost-home')
+  assert.ok(shown)
+  near(shown.position.x, -40)
+  near(shown.position.z, 70)
+  near(shown.rotation.y, Math.PI / 2 + 2)
+  assert.ok(ghostOf(scene).length > 1)
+  assert.ok(materialsOf(shown).every(({ transparent, opacity }) => transparent && opacity === 0.5))
+  assert.deepEqual(looks(), before)
+  assert.ok(before.some(([opacity, transparent]) => opacity === 1 && !transparent))
+  assert.equal(materialOf(meshOf(scene, 'House_Drive')).depthWrite, false)
+  near(homeOf(scene).position.x, TODAY.x)
+  for (const other of [ghosts.hole, undefined]) {
+    ghost(ghosts.garage)
+    ghost(other)
+    assert.equal(scene.getObjectByName('ghost-home'), undefined)
+  }
+})
+
+test('the ghost of the garage is above the hill that the land has there until the click', () => {
+  const land: LandCorner[] = []
+  for (let column = -13; column <= -7; column++) for (let row = 14; row <= 21; row++) land.push([column, row, 20])
+  const { scene, ghost } = build(mapOf({ land }))
+  ghost(ghosts.garage)
+  const shown = scene.getObjectByName('ghost-home')
+  assert.ok(shown && shown.position.y > 20)
 })

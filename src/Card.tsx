@@ -5,7 +5,7 @@ const SIDE = 64 // CSS pixels of the picture: a cell of the sheet has three time
 const SHEET = `${CARDS.columns * SIDE}px ${Math.ceil(CARDS.names.length / CARDS.columns) * SIDE}px`
 // What has no model has a colour in place of a picture
 // The Land cards have the colours of high, low and flat land
-const SWATCHES: Record<string, string> = { ...ROAD_COLOURS, gate: GATE_COLOUR, raise: '#ebd4a0', lower: '#adc6e6', clear: '#fdfefb' }
+const SWATCHES: Record<string, string> = { ...ROAD_COLOURS, gate: GATE_COLOUR, garage: '#b56f00', raise: '#ebd4a0', lower: '#adc6e6', clear: '#fdfefb' }
 
 export function Card({ name, label, size, pressed, disabled, onClick }: { name: string; label: string; size?: string; pressed: boolean; disabled?: boolean; onClick: () => void }) {
   const [x, y] = cellAt(CARDS.names.indexOf(name), SIDE, CARDS.columns)

@@ -2,17 +2,18 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { RoadPoint } from '../src/curve.ts'
-import { FLAT, groundOf } from '../src/ground.ts'
+import { FLAT, LAND_TILE, columnOf, flatCorners, groundOf, keyOf, rowOf } from '../src/ground.ts'
 import type { Ground } from '../src/ground.ts'
 import { heightAt } from '../src/heights.ts'
-import type { Gate, LandCorner, MapFile, Road } from '../src/map-file.ts'
+import { LIMITS } from '../src/map-file.ts'
+import type { Garage, LandCorner, MapFile, Road } from '../src/map-file.ts'
 import { measureLine } from '../src/meetings.ts'
+import { toWorld } from '../src/walls.ts'
 
 const road = (id: string, points: RoadPoint[], more: Partial<Road> = {}): Road => ({ id, surface: 'dirt', width: 6, points, ...more })
 const own = (id: string, points: RoadPoint[], more: Partial<Road> = {}): Road => road(id, points, { ownHeight: true, ...more })
-const gate: Gate = { id: 'g1', x: -300, z: 0, height: 0, turn: 0, width: 10 }
-const gates = [gate, { ...gate, id: 'g2', x: 300 }]
-const ground = (roads: Road[], land: LandCorner[] = [], some: Gate[] = []) => groundOf({ roads, gates: some, land })
+const TODAY: Garage = { id: 'garage', x: 8, z: 21.5, turn: 0 }
+const ground = (roads: Road[], land: LandCorner[] = []) => groundOf({ roads, garage: TODAY, land })
 
 const stepsIn = ({ steps }: Ground) => steps.map(({ roads, heights }) => [roads, heights.map((height) => Math.round(height * 1e6) / 1e6)])
 
@@ -30,7 +31,8 @@ const paint = (c0: number, c1: number, r0: number, r1: number, at: (column: numb
 test('without painted land and without "Own height" the ground is flat', () => {
   assert.equal(ground([road('a', [[0, 0, 5], [100, 0]])]), FLAT)
   assert.equal(ground([own('a', [[0, 0], [100, 0]])]), FLAT)
-  assert.equal(groundOf({ roads: [], gates: [] }), FLAT)
+  assert.equal(groundOf({ roads: [] }), FLAT)
+  assert.equal(groundOf({ roads: [], garage: TODAY }), FLAT)
   assert.equal(FLAT.isFlat, true)
   assert.equal(FLAT.landAt(12, 34), 0)
   assert.equal(FLAT.paintedAt(12, 34), 0)
@@ -41,17 +43,19 @@ test('without painted land and without "Own height" the ground is flat', () => {
 })
 
 test('an end at the edge of the map has the land under it too', () => {
-  // Column 500 is at x = 2000, the last one of a map
-  const edge = road('a', [[1900, 40], [2000, 40]])
-  const { baseAt, paintedAt } = ground([edge], paint(470, 500, 5, 15, () => 4))
-  near(paintedAt(2000, 40), 4, 'land at the edge')
+  // The last column of a map is at x = the limit
+  const x = LIMITS.coordinate, last = x / 4
+  const edge = road('a', [[x - 100, 40], [x, 40]])
+  const { baseAt, paintedAt } = ground([edge], paint(last - 30, last, 5, 15, () => 4))
+  near(paintedAt(x, 40), 4, 'land at the edge')
   near(baseAt(edge, 100), 4, 'end of the road')
 })
 
 test('the same arrays give the same ground', () => {
-  const map = { roads: [road('a', [[0, 0], [100, 0]])], gates: [], land: paint(10, 10, 0, 0, () => 2) }
+  const map = { roads: [road('a', [[0, 0], [100, 0]])], garage: TODAY, land: paint(10, 10, 0, 0, () => 2) }
   assert.equal(groundOf(map), groundOf({ ...map }))
   assert.notEqual(groundOf(map), groundOf({ ...map, land: [...map.land] }))
+  assert.notEqual(groundOf(map), groundOf({ ...map, garage: { ...TODAY } }))
 })
 
 test('two triangles in a square, with the diagonal from [column, row] to [column + 1, row + 1]', () => {
@@ -331,7 +335,7 @@ test('roads with one array of points keep their own data', () => {
   assert.deepEqual(stepsIn(two).sort(), [[['a', 'x'], [5, 10]], [['b', 'x'], [5, 10]]])
 })
 
-test('the garage stays at 0 without gates, and is normal land with them', () => {
+test('the garage stays at 0, and without one its place is normal land', () => {
   // The zone is columns 0 to 4 and rows 1 to 8: its corners and one inside, then one corner past each side
   const zone: LandCorner[] = [[0, 1, 5], [4, 1, 5], [2, 4, 5], [0, 8, 5], [4, 8, 5]]
   const past: LandCorner[] = [[-1, 4, 5], [2, 0, 5], [2, 9, 5], [5, 4, 5]]
@@ -340,14 +344,14 @@ test('the garage stays at 0 without gates, and is normal land with them', () => 
   for (const [column, row] of zone) assert.equal(closed.cornerAt(column, row), 0, `${column} ${row}`)
   assert.equal(closed.paintedAt(8, 16), 0)
   assert.deepEqual([...closed.corners()].sort(), past.toSorted())
-  const open = ground([], land, gates)
+  const open = groundOf({ roads: [], land })
   assert.equal(open.cornerAt(2, 1), 0)
   assert.equal(open.cornerAt(0, 1), 5)
   assert.equal(open.paintedAt(8, 16), 5)
   // A road beside the garage does not lift it
   const beside = own('a', [[-20, 16, 8], [-4, 16, 8]])
   assert.equal(ground([beside]).cornerAt(0, 4), 0)
-  near(ground([beside], [], gates).cornerAt(0, 4), 8)
+  near(groundOf({ roads: [beside] }).cornerAt(0, 4), 8)
 })
 
 // -- Changes --
@@ -370,7 +374,7 @@ test('a ground made from the one before is the same as one made from nothing', a
     road('d', [[60, -200], [60, -110]]),
     own('e', [[-200, -220, 25], [200, -220, 25]]),
   ]
-  let map: { roads: Road[]; gates: Gate[]; land: LandCorner[] } = { roads, gates: [], land: hills }
+  let map: { roads: Road[]; garage?: Garage; land: LandCorner[] } = { roads, garage: TODAY, land: hills }
   all(groundOf(map))
   const extra: LandCorner[] = [[-10, -30, 40], [2, 4, 7]]
   const changes: (() => typeof map)[] = [
@@ -390,8 +394,10 @@ test('a ground made from the one before is the same as one made from nothing', a
     () => ({ ...map, roads: map.roads.filter(({ id }) => id !== 'g') }),
     () => ({ ...map, roads: map.roads.filter(({ id }) => id !== 'ring') }),
     () => ({ ...map, roads: map.roads.toReversed() }),
-    () => ({ ...map, gates }),
-    () => ({ ...map, gates: [] }),
+    () => ({ ...map, garage: undefined }),
+    () => ({ ...map, garage: TODAY }),
+    () => ({ ...map, garage: { ...TODAY, x: 100, z: -150 } }),
+    () => ({ ...map, garage: { ...TODAY, x: 100, z: -150, turn: 2 } }),
     () => ({ ...map, land: [] }),
     () => ({ ...map, land: hills }),
   ]
@@ -399,15 +405,52 @@ test('a ground made from the one before is the same as one made from nothing', a
     map = change()
     const next = all(groundOf(map))
     // After a flat map a ground is made from nothing
-    other.groundOf({ roads: [], gates: [] })
+    other.groundOf({ roads: [] })
     assert.deepEqual(next, all(other.groundOf(map)), `change ${step}`)
     assert.ok(next.corners.length > 0, `change ${step}`)
   })
 })
 
+test('a garage that comes, moves, turns or goes: the old and the new place are made again', async () => {
+  const path: string = '../src/ground.ts?from-nothing'
+  const other: typeof import('../src/ground.ts') = await import(path)
+  const roads: Road[] = []
+  const land = paint(-20, 80, -20, 40, () => 5)
+  const far: Garage = { id: 'garage', x: 200, z: 100, turn: 0.7 }
+  const tileWith = (one: Ground, key: number) => [...one.tiles()].find(({ column, row }) => (
+    columnOf(key) >= column && columnOf(key) < column + LAND_TILE && rowOf(key) >= row && rowOf(key) < row + LAND_TILE))?.heights
+  let garage: Garage | undefined = TODAY
+  let now = groundOf({ roads, land, garage })
+  const change = (next: Garage | undefined) => {
+    const before = now, was = flatCorners(garage), is = flatCorners(next)
+    // Made now: tiles are made when they are first asked for
+    const kept = new Map([...was, ...is].map((key) => [key, tileWith(before, key)]))
+    garage = next
+    now = groundOf({ roads, land, garage })
+    for (const [key, heights] of kept) if (was.has(key) !== is.has(key)) assert.notEqual(tileWith(now, key), heights, `the tile of ${columnOf(key)}, ${rowOf(key)}`)
+    other.groundOf({ roads: [] })
+    assert.deepEqual(all(now), all(other.groundOf({ roads, land, garage })))
+  }
+  change(far)
+  near(now.landAt(8, 16), 5)
+  near(now.landAt(...toWorld(far, [0, 0])), 0)
+  change({ ...far, turn: 2 })
+  change(undefined)
+  near(now.landAt(...toWorld(far, [0, 0])), 5)
+  change(TODAY)
+  near(now.landAt(8, 16), 0)
+})
+
+test('without painted land, the bank of a road comes back when the garage goes from it', () => {
+  const roads = [own('a', [[-20, 16, 8], [-4, 16, 8]])]
+  assert.equal(groundOf({ roads, garage: TODAY }).cornerAt(0, 4), 0)
+  near(groundOf({ roads }).cornerAt(0, 4), 8)
+  assert.equal(groundOf({ roads, garage: TODAY }).cornerAt(0, 4), 0)
+})
+
 // -- The file for the game --
 
-type Case = { name: string; map: Pick<MapFile, 'roads' | 'gates' | 'land'>; lands: [number, number, number][]; tops: [string, number, number][] }
+type Case = { name: string; map: Pick<MapFile, 'roads' | 'land' | 'garage'>; lands: [number, number, number][]; tops: [string, number, number][] }
 const cases: Case[] = JSON.parse(readFileSync(new URL('land-heights.json', import.meta.url), 'utf8'))
 
 // One or more heights of each case worked out by hand, so that the file is not only a copy of the code
@@ -473,7 +516,7 @@ test('100000 corners and 50 km of roads are calculated fast, and one more corner
     ...[-700, -600, -500, -400, -300, 300, 400, 500, 600, 700].map((x) => road(`n${x}`, line((m) => [x, -250 + m]))),
   ]
   assert.equal(roads.length, 100)
-  const time = (map: { roads: Road[]; gates: Gate[]; land: LandCorner[] }) => {
+  const time = (map: { roads: Road[]; garage: Garage; land: LandCorner[] }) => {
     const start = performance.now()
     const { corners, steps } = groundOf(map)
     let count = 0
@@ -481,8 +524,8 @@ test('100000 corners and 50 km of roads are calculated fast, and one more corner
     assert.ok(count >= 100000 && steps.length >= 0)
     return performance.now() - start
   }
-  groundOf({ roads: [], gates: [] })
-  const map = { roads, gates: [], land }
+  groundOf({ roads: [] })
+  const map = { roads, garage: TODAY, land }
   const first = time(map)
   const [column, row, height] = land[50000]
   const next = time({ ...map, land: land.with(50000, [column, row, Math.round(height * 10 + 5) / 10]) })
@@ -490,4 +533,27 @@ test('100000 corners and 50 km of roads are calculated fast, and one more corner
   // Wide limits: other computers are slower
   assert.ok(first < 3000, `${first} ms from nothing`)
   assert.ok(next < 300, `${next} ms for one corner`)
+})
+
+// -- Far places --
+
+test('a key is unique and turns back up to 10,000 km', () => {
+  const cells = [-2_500_000, -50_000, -1, 0, 1, 50_000, 2_500_000]
+  const keys = cells.flatMap((column) => cells.map((row) => keyOf(column, row)))
+  assert.equal(new Set(keys).size, cells.length ** 2)
+  for (const column of cells) for (const row of cells) {
+    assert.deepEqual([columnOf(keyOf(column, row)), rowOf(keyOf(column, row))], [column, row])
+  }
+})
+
+test('hills at -200 km and +200 km stay apart', () => {
+  const { paintedAt } = ground([], [[-50000, 0, 5], [50000, 0, 8]])
+  assert.deepEqual([paintedAt(-200000, 0), paintedAt(200000, 0), paintedAt(0, 0)], [5, 8, 0])
+})
+
+test('100,000 corners spread over 400 km are all there', () => {
+  const land = Array.from({ length: LIMITS.land }, (_, i): LandCorner => [(i % 400) * 250 - 50000, Math.floor(i / 400) * 400 - 50000, 1])
+  let count = 0
+  for (const _ of ground([], land).corners()) count++
+  assert.equal(count, LIMITS.land)
 })

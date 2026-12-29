@@ -39,8 +39,9 @@ test('the view tells what it shows, within the limits of the zoom', () => {
   shows(300, -400, 20)
   view.show({ at: [0, 0], metres: 1 })
   shows(0, 0, 4)
+  // At most 500 km are seen
   view.show({ at: [0, 0], metres: 1e6 })
-  shows(0, 0, 10000)
+  shows(0, 0, 500_000)
 })
 
 test('a new middle is told to all who listen, also when only the metres are new', () => {

@@ -22,7 +22,7 @@ import { buildScene } from './scene.ts'
 import type { MapScene } from './scene.ts'
 import { createTools } from './tools3d.ts'
 import { createTopView } from './top-view.ts'
-import { AT_GARAGE, middleOfBox } from './view.ts'
+import { middleOfBox, startOf } from './view.ts'
 import type { Middle, ViewControls } from './view.ts'
 
 const NO_WEBGL = 'The map cannot be shown: WebGL is not available here'
@@ -143,7 +143,7 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
 
     controls.current = {
       zoom: (factor) => void top.orbit.dollyOut(factor),
-      fit: () => top.show(AT_GARAGE),
+      fit: () => top.show(startOf(editor.getSnapshot().map.garage)),
       goTo(id) {
         const box = boxOf(editor.getSnapshot().map, id)
         // Before the box: a road without points has none, and must still be selected to delete it
@@ -151,6 +151,7 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
         // Closer for a small thing, further out for a long road
         if (box) top.show(middleOfBox(box, canvas.clientWidth, canvas.clientHeight, 100, Math.max(canvas.clientHeight / top.middle().metres, 8)))
       },
+      show: top.show,
       middle: top.middle,
       isPressed: () => tools?.isPressed() ?? false,
       space: (down) => tools?.space(down),

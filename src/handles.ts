@@ -4,6 +4,7 @@ import type { Bridge } from './bridges.ts'
 import { endsOf, lineOf } from './curve.ts'
 import type { Point } from './curve.ts'
 import type { EditorState } from './editor.ts'
+import { garageArea } from './garage.ts'
 import { groundOf } from './ground.ts'
 import type { Ground } from './ground.ts'
 import { findItem } from './items.ts'
@@ -27,9 +28,10 @@ function reachOf(found: Found, dx: number, dz: number): number {
   if (found.kind === 'object') return ringOf(found.value)
   if (found.kind === 'gate') return radiusOf(found.value.width / 2)
   if (found.kind === 'hole') return radiusOf((HOLES.get(found.value.asset)?.length ?? 0) / 2)
-  // A wall turns around its start, so its mark goes far only along its own row
+  // A wall turns around its start, and the garage is no circle: their mark goes far only as their shapes do
   const { x, z } = found.value
-  return Math.max(0, ...areaOf(found.value).shapes.flatMap(({ points }) => points.map(([px, pz]) => (px - x) * dx + (pz - z) * dz)))
+  const { shapes } = found.kind === 'garage' ? garageArea(found.value) : areaOf(found.value)
+  return Math.max(0, ...shapes.flatMap(({ points }) => points.map(([px, pz]) => (px - x) * dx + (pz - z) * dz)))
 }
 
 /** In the direction of the turn of the thing, outside its mark. `pixel` is the size of one pixel in metres at the thing. */

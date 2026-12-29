@@ -278,8 +278,8 @@ test('the two points of the scale are crosses with a line between them', () => {
   marks.dispose()
 })
 
-test('the keep-free zone of the garage is outlined while something is added, and only in a map without gates', () => {
-  const editor = createEditor(mapOf())
+test('the keep-free zone of the garage is outlined while something is added, and only in a map with a garage', () => {
+  const editor = createEditor(mapOf({ garage: { id: 'garage', x: 8, z: 21.5, turn: 0 } }))
   const marks = createMarks()
   const outline = lines(marks, 'zone')
   const tools: Tool[] = ['select', 'asphalt', 'dirt', 'sand', 'wet', 'object', 'brush', 'row', 'grass', 'hole', 'gate', 'wall', 'scale', 'picture']
@@ -290,7 +290,7 @@ test('the keep-free zone of the garage is outlined while something is added, and
   }
   assert.deepEqual(tools.filter(outlinedBy), ['asphalt', 'dirt', 'sand', 'wet', 'object', 'brush', 'row', 'grass', 'hole', 'gate', 'wall'])
   assert.ok(outlinedBy('wall'))
-  // The four sides of KEEP_FREE, flat on the ground, in the orange of the zone
+  // The four sides of the keep-free zone, flat on the ground, in the orange of the zone
   const { instanceStart } = outline.geometry.attributes
   const corners = Array.from({ length: segments(outline) }, (_, i) => [instanceStart.getX(i), instanceStart.getY(i), instanceStart.getZ(i)])
   assert.deepEqual(corners, [[1, 0, 8], [15, 0, 8], [15, 0, Math.fround(13.2)], [1, 0, Math.fround(13.2)]])
@@ -303,4 +303,32 @@ test('the keep-free zone of the garage is outlined while something is added, and
   none.update(gated.getSnapshot(), new Set(), [], undefined, false)
   assert.equal(segments(lines(none, 'zone')), 0)
   none.dispose()
+})
+
+test('the keep-free zone follows the place and turn of the garage, and goes with it', () => {
+  const editor = createEditor(mapOf({ garage: { id: 'h', x: 5000, z: -3000, turn: Math.PI / 2 } }))
+  const marks = createMarks()
+  const outline = lines(marks, 'zone')
+  const corners = () => {
+    marks.update(editor.getSnapshot(), new Set(), [], undefined, false)
+    const { instanceStart } = outline.geometry.attributes
+    return Array.from({ length: segments(outline) }, (_, i) => [instanceStart.getX(i), instanceStart.getZ(i)])
+  }
+  /** Turned by a quarter, the door looks to -x. */
+  const zoneAt = (actual: number[][], x: number, z: number) => {
+    const wanted = [[x - 13.5, z + 7], [x - 13.5, z - 7], [x - 8.3, z - 7], [x - 8.3, z + 7]]
+    assert.equal(actual.length, 4)
+    actual.forEach(([px, pz], i) => assert.ok(Math.hypot(px - wanted[i][0], pz - wanted[i][1]) < 0.01, `${px}, ${pz} is not ${wanted[i]}`))
+  }
+  editor.setTool('wall')
+  zoneAt(corners(), 5000, -3000)
+  editor.setTool('garage')
+  editor.press([100, 200], 1, 0)
+  zoneAt(corners(), 100, 200)
+  editor.setTool('select')
+  editor.select('h')
+  editor.remove()
+  editor.setTool('garage')
+  assert.equal(corners().length, 0)
+  marks.dispose()
 })

@@ -4,7 +4,7 @@ import { ASSETS } from '../src/assets.ts'
 import type { Point } from '../src/curve.ts'
 import { createEditor, emptyMap, hitTest } from '../src/editor.ts'
 import type { Editor } from '../src/editor.ts'
-import { GROUPS, SEEDS, gateSnap, newObject, shapesOf } from '../src/items.ts'
+import { GROUPS, SEEDS, findItem, gateSnap, newObject, shapesOf } from '../src/items.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
 import type { MapObject, Road } from '../src/map-file.ts'
 
@@ -51,7 +51,7 @@ test('a double or triple click places one object; the limit holds', () => {
   editor.press([30, 30], 1, time + 100)
   editor.press([30, 30], 1, time + 200)
   assert.equal(map(editor).objects.length, 1)
-  click(editor, [9999, 0])
+  click(editor, [2 * LIMITS.coordinate, 0])
   assert.equal(map(editor).objects[1].x, LIMITS.coordinate)
 
   const full = createEditor({ ...emptyMap(), objects: Array(LIMITS.objects).fill(map(editor).objects[0]) })
@@ -225,4 +225,18 @@ test('an object with a large seed from a file can still be changed', () => {
   assert.equal(map(editor).objects[0].turn, 1)
   editor.setItem({ seed: SEEDS })
   assert.equal(map(editor).objects[0].seed, 100)
+})
+
+// -- The garage --
+
+test('a click in the house or the door zone of a turned garage finds it; next to it does not', () => {
+  // Turned by a quarter: the house is at x 91.7 to 108, the door zone at x 86.5 to 91.7, z 43 to 57
+  const home = { ...emptyMap(), garage: { id: 'h', x: 100, z: 50, turn: Math.PI / 2 } }
+  const inside: Point[] = [[105, 55], [100, 50], [88, 45], [87, 56.9]]
+  for (const at of inside) assert.deepEqual(hitTest(home, undefined, at, 0.5), { item: 'h' }, at.join())
+  // Beside the house, past its back, past the door zone on the drive, and where an unturned house would be
+  const outside: Point[] = [[100, 60], [110, 50], [84, 50], [100, 42]]
+  for (const at of outside) assert.equal(hitTest(home, undefined, at, 0.5), undefined, at.join())
+  assert.deepEqual(findItem(home, 'h'), { kind: 'garage', index: 0, value: home.garage })
+  assert.equal(findItem(emptyMap(), 'h'), undefined)
 })

@@ -1,14 +1,14 @@
 // The height of the land: the painted corners, and what the roads make of them. The game builds the same heights.
 import type { Box, Point, RoadPoint } from './curve.ts'
+import { flatArea } from './garage.ts'
 import { hasHeights, heightAt, heightOf } from './heights.ts'
-import type { LandCorner, MapFile, Road } from './map-file.ts'
+import type { Garage, LandCorner, MapFile, Road } from './map-file.ts'
 import { gap, measureLine, nearest, placesOf } from './meetings.ts'
 import type { Chunk, Measured } from './meetings.ts'
+import { boxInArea } from './walls.ts'
 
 export const LAND_STEP = 4 // metres between two corners
 
-const EDGE = 500 // corners from 0 to the edge of a map
-const WIDE = 2 * EDGE + 1
 export const LAND_TILE = 8 // corners along a side of a tile, the part of the land that is calculated at once
 const SIDE = LAND_TILE * LAND_STEP
 const SMOOTH = 20 // metres to each side
@@ -33,8 +33,8 @@ export const FLAT: Ground = { isFlat: true, paintedAt: () => 0, landAt: () => 0,
 
 type Range = { lo: number; hi: number }
 
-// grid: tenths of a metre. tiles: the heights painted in each tile, count: its painted corners
-type Paint = Range & { flatGarage: boolean; grid: Int16Array; tiles: Map<number, Range & { count: number }> }
+// grid: tenths of a metre, only painted corners. tiles: the heights painted in each tile, count: its painted corners
+type Paint = Range & { underGarage: ReadonlySet<number>; grid: Map<number, number>; tiles: Map<number, Range & { count: number }> }
 
 // A part of a road that follows the land with one height
 type Level = { from: number; to: number; height: number }
@@ -49,14 +49,17 @@ type Near = { way: Way; order: number; away: number; free: number; at: number; r
 
 type Tile = { values: Float64Array; steps: Step[] }
 
-type State = { land: LandCorner[] | undefined; roads: Road[]; gates: MapFile['gates']; paint: Paint; ways: Way[]; tiles: Map<number, Tile>; ground: Ground }
+type State = { land: LandCorner[] | undefined; roads: Road[]; garage: MapFile['garage']; paint: Paint; ways: Way[]; tiles: Map<number, Tile>; ground: Ground }
 
 // -- Tiles --
 
 const tileOf = (corner: number) => Math.floor(corner / LAND_TILE)
-export const keyOf = (column: number, row: number) => (column + 1024) * 4096 + row + 1024
-export const columnOf = (key: number) => Math.floor(key / 4096) - 1024
-export const rowOf = (key: number) => (key % 4096) - 1024
+
+const FAR = 2 ** 22 // cells: more than 10,000 km of 4 m
+/** One number for a cell. Exact: always below 2 ** 46. */
+export const keyOf = (column: number, row: number) => (column + FAR) * 2 * FAR + row + FAR
+export const columnOf = (key: number) => Math.floor(key / (2 * FAR)) - FAR
+export const rowOf = (key: number) => (key % (2 * FAR)) - FAR
 
 /** Each tile with a corner in the box, which is `by` metres wider on each side. */
 function tilesIn({ minX, maxX, minZ, maxZ }: Box, by: number, each: (key: number) => void) {
@@ -67,23 +70,42 @@ function tilesIn({ minX, maxX, minZ, maxZ }: Box, by: number, each: (key: number
 
 // -- Painted land --
 
-// The house, the keep-free zone and the drive, which starts at z = 5.3: so from row 1
-export const inGarage = (column: number, row: number) => column >= 0 && column <= 4 && row >= 1 && row <= 8
-const GARAGE_TILES = [keyOf(0, 0), keyOf(0, 1)]
+const NONE: ReadonlySet<number> = new Set()
+const flats = new WeakMap<Garage, ReadonlySet<number>>()
+const TOUCH = 1e-6 // metres: a square that only touches the zone is not flat
+
+/** The corners that the garage holds at 0: those of every square under its flat zone. The keys of `keyOf`. */
+export function flatCorners(garage: Garage | undefined): ReadonlySet<number> {
+  if (!garage) return NONE
+  const known = flats.get(garage)
+  if (known) return known
+  const corners = new Set<number>()
+  const area = flatArea(garage)
+  for (let column = Math.floor(area.minX / LAND_STEP); column * LAND_STEP < area.maxX; column++) {
+    for (let row = Math.floor(area.minZ / LAND_STEP); row * LAND_STEP < area.maxZ; row++) {
+      const x = column * LAND_STEP, z = row * LAND_STEP
+      if (!boxInArea(area, { minX: x + TOUCH, maxX: x + LAND_STEP - TOUCH, minZ: z + TOUCH, maxZ: z + LAND_STEP - TOUCH })) continue
+      for (const [across, down] of [[0, 0], [1, 0], [0, 1], [1, 1]]) corners.add(keyOf(column + across, row + down))
+    }
+  }
+  flats.set(garage, corners)
+  return corners
+}
+
 const owns = new WeakMap<RoadPoint[], Map<Chunk, Range>>()
 
-function paintOf(land: readonly LandCorner[], flatGarage: boolean): Paint {
-  const paint: Paint = { flatGarage, grid: new Int16Array(WIDE * WIDE), tiles: new Map(), lo: 0, hi: 0 }
+function paintOf(land: readonly LandCorner[], underGarage: ReadonlySet<number>): Paint {
+  const paint: Paint = { underGarage, grid: new Map(), tiles: new Map(), lo: 0, hi: 0 }
   // The loops over all corners do not destructure them: that is slow for 100,000
   for (const corner of land) {
     const column = corner[0], row = corner[1], height = corner[2]
-    if (Math.abs(column) > EDGE || Math.abs(row) > EDGE || (flatGarage && inGarage(column, row))) continue
-    const i = (column + EDGE) * WIDE + row + EDGE
+    const i = keyOf(column, row)
+    if (underGarage.has(i)) continue
     const key = keyOf(tileOf(column), tileOf(row))
     const tile = paint.tiles.get(key) ?? { lo: height, hi: height, count: 0 }
     paint.tiles.set(key, tile)
-    if (!paint.grid[i]) tile.count++
-    paint.grid[i] = Math.round(height * 10)
+    if (!paint.grid.get(i)) tile.count++
+    paint.grid.set(i, Math.round(height * 10))
     tile.lo = Math.min(tile.lo, height)
     tile.hi = Math.max(tile.hi, height)
     paint.lo = Math.min(paint.lo, height)
@@ -92,7 +114,7 @@ function paintOf(land: readonly LandCorner[], flatGarage: boolean): Paint {
   return paint
 }
 
-const paintAt = ({ grid }: Paint, column: number, row: number) => (Math.abs(column) <= EDGE && Math.abs(row) <= EDGE ? grid[(column + EDGE) * WIDE + row + EDGE] / 10 : 0)
+const paintAt = ({ grid }: Paint, column: number, row: number) => (grid.get(keyOf(column, row)) ?? 0) / 10
 
 /** The height at x, z between the corners of its square: two triangles, cut from [column, row] to [column + 1, row + 1]. */
 function onSquare(corner: (column: number, row: number) => number, x: number, z: number): number {
@@ -327,7 +349,7 @@ function tileAt(state: State, key: number): Tile {
   for (let k = 0; k < LAND_TILE * LAND_TILE; k++) {
     const column = columnOf(key) * LAND_TILE + Math.floor(k / LAND_TILE), row = rowOf(key) * LAND_TILE + (k % LAND_TILE)
     // The garage wins over everything
-    if (paint.flatGarage && inGarage(column, row)) continue
+    if (paint.underGarage.has(keyOf(column, row))) continue
     const spot: Point = [column * LAND_STEP, row * LAND_STEP]
     const near: Near[] = []
     for (let r = 0; r < roads.length; r++) {
@@ -463,7 +485,11 @@ function changed(old: State, next: Omit<State, 'ground' | 'tiles'>): Set<number>
 
   // No corner of either ground is outside these
   const { lo, hi } = [old, next].flatMap(({ paint, ways }) => [paint, ...ways.flatMap(({ bounds }) => [...bounds.values()])]).reduce(span, flat)
-  const dirty = new Set<number>(old.paint.flatGarage === next.paint.flatGarage ? [] : GARAGE_TILES)
+  const dirty = new Set<number>()
+  // A corner that the garage takes or gives back changes its height, also without painted land
+  for (const [one, other] of [[old.paint, next.paint], [next.paint, old.paint]]) {
+    for (const key of one.underGarage) if (!other.underGarage.has(key)) dirty.add(keyOf(tileOf(columnOf(key)), tileOf(rowOf(key))))
+  }
   const painted = new Set<number>()
   if (old.paint !== next.paint) {
     for (const land of [old.land, next.land]) {
@@ -504,17 +530,17 @@ function changed(old: State, next: Omit<State, 'ground' | 'tiles'>): Set<number>
 
 let last: State | undefined
 
-/** Keeps the last answer, and works out again only what is near a change. The keys are the arrays `land`, `roads` and `gates`. */
-export function groundOf({ roads, gates, land }: Pick<MapFile, 'roads' | 'gates' | 'land'>): Ground {
-  if (last && last.land === land && last.roads === roads && last.gates === gates) return last.ground
+/** Keeps the last answer, and works out again only what is near a change. The keys are `land`, `roads` and `garage`. */
+export function groundOf({ roads, garage, land }: Pick<MapFile, 'roads' | 'garage' | 'land'>): Ground {
+  if (last && last.land === land && last.roads === roads && last.garage === garage) return last.ground
   if (!land?.length && !roads.some((road) => road.ownHeight && hasHeights(road.points))) {
     last = undefined
     return FLAT
   }
-  const flatGarage = gates.length === 0
-  const paint = last && last.land === land && last.paint.flatGarage === flatGarage ? last.paint : paintOf(land ?? [], flatGarage)
+  const underGarage = flatCorners(garage)
+  const paint = last && last.land === land && last.paint.underGarage === underGarage ? last.paint : paintOf(land ?? [], underGarage)
   const ways = waysOf(paint, roads)
-  const next = { land, roads, gates, paint, ways }
+  const next = { land, roads, garage, paint, ways }
   const dirty = last && changed(last, next)
   const tiles = new Map(dirty ? last?.tiles : [])
   for (const key of dirty ?? []) tiles.delete(key)

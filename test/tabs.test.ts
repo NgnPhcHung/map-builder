@@ -4,8 +4,8 @@ import type { Tool } from '../src/editor.ts'
 import { TABS, openTab, sizeText, tabOf, toolOfTab } from '../src/tabs.ts'
 
 test('each tool has its tab', () => {
-  const tools: Tool[] = ['select', 'asphalt', 'dirt', 'sand', 'wet', 'object', 'brush', 'wall', 'grass', 'land', 'hole', 'gate', 'scale', 'picture']
-  assert.deepEqual(tools.map(tabOf), ['select', 'roads', 'roads', 'roads', 'roads', 'nature', 'nature', 'walls', 'grass', 'land', 'holes', 'holes', 'screenshot', 'screenshot'])
+  const tools: Tool[] = ['select', 'asphalt', 'dirt', 'sand', 'wet', 'object', 'brush', 'wall', 'grass', 'land', 'hole', 'gate', 'garage', 'scale', 'picture']
+  assert.deepEqual(tools.map(tabOf), ['select', 'roads', 'roads', 'roads', 'roads', 'nature', 'nature', 'walls', 'grass', 'land', 'holes', 'holes', 'holes', 'screenshot', 'screenshot'])
 })
 
 test('the screenshot tab stays open with Select, and another tool takes its tab', () => {

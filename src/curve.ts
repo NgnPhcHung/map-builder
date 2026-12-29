@@ -109,6 +109,13 @@ export function distanceToSegment(p: Point, a: Point, b: Point): number {
   return Math.hypot(p[0] - a[0] - t * (b[0] - a[0]), p[1] - a[1] - t * (b[1] - a[1]))
 }
 
+/** A move in parts of at most `most` metres: a search part by part does not look at the whole box around a long move. */
+export function partsOf(from: Point, to: Point, most: number): [Point, Point][] {
+  const parts = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / most))
+  const between = (t: number): Point => [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]
+  return Array.from({ length: parts }, (_, part) => [between(part / parts), between((part + 1) / parts)])
+}
+
 /** 0 inside the box. */
 export function distanceToBox([x, z]: Point, { minX, maxX, minZ, maxZ }: Box): number {
   return Math.hypot(Math.max(minX - x, 0, x - maxX), Math.max(minZ - z, 0, z - maxZ))

@@ -13,9 +13,9 @@ import type { MapFile, Road } from './map-file.ts'
 import { DEGREES, NumberField, holeLabel, keepFocus } from './Panel.tsx'
 
 function RoadFields({ editor, road, map, point }: { editor: Editor; road: Road; map: MapFile; point?: number }) {
-  const { roads, land, gates } = map
+  const { roads, land, garage } = map
   // From the whole height, with the land. The land is asked only for a new map: while a road is drawn the picture has the land of another
-  const steepest = useMemo(() => climbOnLand(road, lineOf(road.points), groundOf({ roads, land, gates }))?.percent ?? percentOf(road.points), [road, roads, land, gates])
+  const steepest = useMemo(() => climbOnLand(road, lineOf(road.points), groundOf({ roads, land, garage }))?.percent ?? percentOf(road.points), [road, roads, land, garage])
   const chosen = point === undefined ? undefined : road.points[point]
   const steep = steepest > 0 || hasHeights(road.points)
   // The width goes to the map on Enter or when the field is left: one undo step
@@ -153,7 +153,7 @@ export function SelectionBar({ editor, copy }: { editor: Editor; copy: () => voi
       </div>
       {(road || found || chosen.length > 0) && (
         <div role='group' aria-label='Actions'>
-          {(chosen.length > 0 || (found && found.kind !== 'gate')) && <button type='button' onClick={copy}>Copy</button>}
+          {(chosen.length > 0 || (found && found.kind !== 'gate' && found.kind !== 'garage')) && <button type='button' onClick={copy}>Copy</button>}
           {road && road.points.length >= 2 && (
             <>
               <button type='button' onClick={() => editor.extend('start')}>Extend start</button>
