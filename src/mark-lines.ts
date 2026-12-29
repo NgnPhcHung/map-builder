@@ -5,6 +5,8 @@ import { lineOf } from './curve.ts'
 import type { Point } from './curve.ts'
 import { extendedRoad, isPaintTool, isRoadTool } from './editor.ts'
 import type { EditorState, Selection } from './editor.ts'
+import { groundOf } from './ground.ts'
+import type { Ground } from './ground.ts'
 import { findItem } from './items.ts'
 import type { Found } from './items.ts'
 import { LIMITS } from './map-file.ts'
@@ -23,10 +25,10 @@ const UNIT = Array.from({ length: PARTS + 1 }, (_, i): [number, number] => {
   return [Math.cos(angle), Math.sin(angle)]
 })
 
-const onGround = (points: readonly Point[]): Line3 => points.map(([x, z]) => [x, LIFT, z])
+const onGround = (points: readonly Point[], ground: Ground): Line3 => points.map(([x, z]) => [x, ground.landAt(x, z) + LIFT, z])
 
 /** A closed circle. `heightAt` is the height of the surface under each of its places. */
-const circle = ([x, z]: Point, radius: number, heightAt: (x: number, z: number) => number = () => 0): Line3 =>
+const circle = ([x, z]: Point, radius: number, heightAt: (x: number, z: number) => number): Line3 =>
   UNIT.map(([cos, sin]) => {
     const px = x + radius * cos, pz = z + radius * sin
     return [px, heightAt(px, pz) + LIFT, pz]
@@ -35,60 +37,66 @@ const circle = ([x, z]: Point, radius: number, heightAt: (x: number, z: number) 
 // The radius of a mark: never too small to see, never wider than the widest road
 export const radiusOf = (metres: number) => Math.max(Math.min(metres, LIMITS.width), SMALLEST)
 
-const objectLine = ({ x, z, asset, scale }: MapObject) => circle([x, z], radiusOf((ASSETS.get(asset)?.radius ?? 0) * scale))
+/** A level ring at the height of its middle: seen from above it needs no more, and there can be 10,000 of them. */
+const ringAt = ([x, z]: Point, radius: number, ground: Ground, lift = 0) => {
+  const height = ground.landAt(x, z) + lift
+  return circle([x, z], radius, () => height)
+}
+const objectLine = ({ x, z, asset, scale }: MapObject, ground: Ground) => ringAt([x, z], radiusOf((ASSETS.get(asset)?.radius ?? 0) * scale), ground)
 /** The radius of the ring of a selected object: around the crown of a tree, so that the leaves do not hide it. */
 export const ringOf = ({ asset, scale }: MapObject) => {
   const known = ASSETS.get(asset)
   return radiusOf((known?.crown ?? known?.radius ?? 0) * scale)
 }
-const gateLine = ({ x, z, width, height }: Gate) => circle([x, z], radiusOf(width / 2), () => height)
-const wallLines = (wall: Wall) => areaOf(wall).shapes.map(({ points }) => onGround([...points, points[0]]))
+// The frame of a gate stands on the land under its middle
+const gateLine = ({ x, z, width, height }: Gate, ground: Ground) => ringAt([x, z], radiusOf(width / 2), ground, height)
+const wallLines = (wall: Wall, ground: Ground) => areaOf(wall).shapes.map(({ points }) => onGround([...points, points[0]], ground))
 
-function holeLine(hole: Hole, { roads }: MapFile, bridges: readonly Bridge[]): Line3 {
+function holeLine(hole: Hole, map: MapFile, bridges: readonly Bridge[], ground: Ground): Line3 {
   const radius = radiusOf((HOLES.get(hole.asset)?.length ?? 0) / 2)
-  const road = roadOfHole(hole, roads, bridges)
-  if (!road) return circle([hole.x, hole.z], radius)
+  const road = roadOfHole(hole, map.roads, bridges, ground)
+  if (!road) return ringAt([hole.x, hole.z], radius, ground)
   const metresOf = metresOfHole(hole, road)
-  return circle([hole.x, hole.z], radius, (x, z) => topAt(road, bridges, metresOf(x, z)))
+  return circle([hole.x, hole.z], radius, (x, z) => topAt(road, bridges, metresOf(x, z), ground))
 }
 
-function itemLines({ kind, value }: Found, map: MapFile, bridges: readonly Bridge[]): Line3[] {
-  if (kind === 'wall') return wallLines(value)
-  if (kind === 'hole') return [holeLine(value, map, bridges)]
-  return [kind === 'gate' ? gateLine(value) : circle([value.x, value.z], ringOf(value))]
+function itemLines({ kind, value }: Found, map: MapFile, bridges: readonly Bridge[], ground: Ground): Line3[] {
+  if (kind === 'wall') return wallLines(value, ground)
+  if (kind === 'hole') return [holeLine(value, map, bridges, ground)]
+  return [kind === 'gate' ? gateLine(value, ground) : ringAt([value.x, value.z], ringOf(value), ground)]
 }
 
-/** The lines of the selection, or a ring around each chosen object. */
-export function selectedLines(map: MapFile, selection: Selection | undefined, bridges: readonly Bridge[], chosen: readonly string[] = []): Line3[] {
+/** The lines of the selection, or a ring around each chosen object. `ground`: of the map that the scene shows. */
+export function selectedLines(map: MapFile, selection: Selection | undefined, bridges: readonly Bridge[], chosen: readonly string[] = [], ground = groundOf(map)): Line3[] {
   if (chosen.length) {
     const ids = new Set(chosen)
-    return map.objects.filter(({ id }) => ids.has(id)).map((object) => circle([object.x, object.z], ringOf(object)))
+    return map.objects.filter(({ id }) => ids.has(id)).map((object) => ringAt([object.x, object.z], ringOf(object), ground))
   }
   if (selection?.road !== undefined) {
     const road = map.roads.find(({ id }) => id === selection.road)
-    return road ? edgesOf(road, bridges, LIFT) : []
+    return road ? edgesOf(road, bridges, LIFT, ground) : []
   }
   const found = selection && findItem(map, selection.item)
-  return found ? itemLines(found, map, bridges) : []
+  return found ? itemLines(found, map, bridges, ground) : []
 }
 
 /** `blue`: the selection. That one thing has blue lines, so it gets no red ones. */
-export function errorLines(map: MapFile, errors: ReadonlySet<string>, bridges: readonly Bridge[], blue?: Selection): Line3[] {
+export function errorLines(map: MapFile, errors: ReadonlySet<string>, bridges: readonly Bridge[], blue?: Selection, ground = groundOf(map)): Line3[] {
   const selected: { id: string } | undefined = blue?.road !== undefined ? map.roads.find(({ id }) => id === blue.road) : blue && findItem(map, blue.item)?.value
   // Each thing with the id, also when two have one id
   const bad = <T extends { id: string }>(items: readonly T[]) => items.filter((item) => errors.has(item.id) && item !== selected)
   return [
-    ...bad(map.roads).flatMap((road) => edgesOf(road, bridges, LIFT)),
-    ...bad(map.objects).map(objectLine),
-    ...bad(map.holes).map((hole) => holeLine(hole, map, bridges)),
-    ...bad(map.gates).map(gateLine),
-    ...bad(map.walls).flatMap(wallLines),
+    ...bad(map.roads).flatMap((road) => edgesOf(road, bridges, LIFT, ground)),
+    ...bad(map.objects).map((object) => objectLine(object, ground)),
+    ...bad(map.holes).map((hole) => holeLine(hole, map, bridges, ground)),
+    ...bad(map.gates).map((gate) => gateLine(gate, ground)),
+    ...bad(map.walls).flatMap((wall) => wallLines(wall, ground)),
   ]
 }
 
 /** The circle of the brush or of Grass around the mouse, or the road that is drawn. */
-export function mouseLines({ tool, painting, grassPainting, draft, drawing, extending, map }: EditorState, mouse: Point | undefined): Line3[] {
-  if (isPaintTool(tool)) return mouse ? [circle(mouse, (tool === 'grass' ? grassPainting : painting).radius)] : []
+export function mouseLines({ tool, painting, grassPainting, landBrush, draft, drawing, extending, map }: EditorState, mouse: Point | undefined, ground = groundOf(map)): Line3[] {
+  if (isPaintTool(tool)) return mouse ? [ringAt(mouse, (tool === 'grass' ? grassPainting : tool === 'land' ? landBrush : painting).radius, ground)] : []
   if (!isRoadTool(tool)) return []
   const end = draft.at(-1)
   // Just after a click the mouse is on the last point, and a road drawn by hand ends at the mouse already
@@ -96,5 +104,5 @@ export function mouseLines({ tool, painting, grassPainting, draft, drawing, exte
   if (points.length < 2) return []
   // A road that gets longer is shown whole, with its new curve
   const road = map.roads.find(({ id }) => id === extending?.road)
-  return extending && road ? edgesOf(extendedRoad(road, extending.end, points.slice(1)), [], LIFT) : [onGround(lineOf(points).samples)]
+  return extending && road ? edgesOf(extendedRoad(road, extending.end, points.slice(1)), [], LIFT, ground) : [onGround(lineOf(points).samples, ground)]
 }

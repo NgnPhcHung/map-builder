@@ -1,27 +1,30 @@
 // The map as a Three.js scene, seen from above. It needs no canvas, so the tests build it in Node.
-import { BatchedMesh, BoxGeometry, BufferAttribute, BufferGeometry, Color, CustomBlending, DirectionalLight, DoubleSide, Float32BufferAttribute, Group, HemisphereLight, InstancedMesh, Material, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, Object3D, OneFactor, PlaneGeometry, Quaternion, Scene, ShaderMaterial, SRGBColorSpace, Texture, Vector2, Vector3 } from 'three'
+import { BatchedMesh, BoxGeometry, BufferAttribute, BufferGeometry, Color, CustomBlending, DirectionalLight, DoubleSide, Float32BufferAttribute, Group, HemisphereLight, InstancedMesh, Material, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, Object3D, OneFactor, PlaneGeometry, Quaternion, Scene, SRGBColorSpace, Texture, Vector3 } from 'three'
+import type { MeshLambertMaterialParameters } from 'three'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { GATE_COLOUR, GRASS, GRASS_SIZE, HOLES, ROAD_COLOURS } from './assets.ts'
 import type { GrassKind } from './assets.ts'
 import type { Bridge } from './bridges.ts'
-import { gridStep } from './camera.ts'
 import { distanceToRoad, lineOf } from './curve.ts'
 import type { Box, Point } from './curve.ts'
+import { FLAT as NO_LAND, groundOf, LAND_STEP } from './ground.ts'
+import type { Ground } from './ground.ts'
 import { hasHeights } from './heights.ts'
 import { SEEDS } from './items.ts'
 import type { Found } from './items.ts'
-import { LIMITS } from './map-file.ts'
 import type { Gate, Grass, Hole, MapFile, Road, Wall } from './map-file.ts'
 import type { Models } from './models.ts'
 import type { Loaded } from './picture-store.ts'
 import { toWorld } from './picture.ts'
 import type { Size } from './picture.ts'
 import { plant } from './plant.ts'
-import { edgesOf, lengthOf, metresOfHole, roadMesh, roadOfHole, topAt } from './road-shape.ts'
-import type { Colour } from './road-shape.ts'
-import { areaOf, placesOf } from './walls.ts'
+import { edgesOf, lengthOf, metresOfHole, nearestOn, roadMesh, roadOfHole, topAt } from './road-shape.ts'
+import type { Colour, Point3, RoadMesh } from './road-shape.ts'
+import { createLand, FLAT, halfOf, ORDER } from './scene-land.ts'
+import { areaOf, distanceToShape, placesOf } from './walls.ts'
+import type { Shape } from './walls.ts'
 
 export type MapScene = {
   scene: Scene
@@ -38,15 +41,9 @@ export type MapScene = {
   dispose: () => void
 }
 
-// Everything flat at height 0 lies in one plane: it is painted in this order without depth, then the invisible plane writes the depth.
-// The edges of raised roads come after all decks (0 and up), and the arrows of the gates last, over all that is solid
-const ORDER = { ground: -1000, picture: -950, grass: -900, drive: -850, road: -800, hole: -600, depth: -500, edge: 500, arrow: 1000 }
-const FLAT = { depthWrite: false, depthTest: false }
 // The models of the game have no normals
 const LOOK = { flatShading: true, side: DoubleSide }
 
-const BASE_LAND: Box = { minX: -200, maxX: 200, minZ: -200, maxZ: 200 }
-const MARGIN = 80 // metres of land around each thing
 const GATE_HEIGHT = 5
 const GATE_THICK = 0.3
 // The floor of the garage is 0.1 mm below 0 in the model, so the invisible plane would hide it
@@ -58,6 +55,8 @@ const SIDE = '#8b8173'
 // The edge lines of a raised road, both easy to see on the white board
 const EDGE_LEVEL = '#141518', EDGE_SLOPE = '#8d939c'
 const EDGE_LIFT = 0.05
+// Metres above the land beside it: only so high has a road edge lines on hills. Less is how the land meets a road that follows it
+const RAISED = 0.2
 const ARROW_COLOUR = '#7b1fa2'
 const ARROW_LENGTH = 4 // metres
 const ARROW_PIXELS = 24 // at least so long on the screen, so that the way is read from far away
@@ -73,8 +72,7 @@ export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Mod
   const sun = new DirectionalLight('#ffe4c4', 2.6)
   sun.position.set(-41, 37.5, 50)
   scene.add(sun, new HemisphereLight('#dfe9f5', '#8a7d66', 1.6))
-  const board = createBoard(map)
-  scene.add(...board.meshes)
+  const land = createLand(scene, map)
   const shot = createShot(scene)
   let corners: Point[] = [] // of the screenshot on the ground
 
@@ -86,16 +84,17 @@ export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Mod
   const home = homeOf(models.home)
   const ghost = createGhost(scene, models)
 
-  let shown = { map, bridges, raised: 0 }
+  let shown = { map, bridges, raised: 0, ground: groundOf(map) }
   // A map is never changed in place: what is the same object as before is left as it is
   const update = (map: MapFile, bridges: readonly Bridge[]) => {
-    board.update(map, corners)
-    const { changed, raised } = roads.update(map.roads, bridges)
-    holes.update(map, bridges, changed, raised)
-    shown = { map, bridges, raised }
-    things.update(sourcesOf(map, models))
+    const ground = groundOf(map)
+    const moved = land.update(map, ground, corners)
+    const { changed, raised } = roads.update(map.roads, bridges, ground, moved)
+    holes.update(map, bridges, changed, raised, ground, moved)
+    shown = { map, bridges, raised, ground }
+    things.update(sourcesOf(map, models), ground, moved)
     grass.update(map.grass)
-    gates.update(map.gates)
+    gates.update(map.gates, ground)
     if (map.gates.length) home.removeFromParent()
     else scene.add(home)
   }
@@ -104,124 +103,20 @@ export function buildScene(map: MapFile, bridges: readonly Bridge[], models: Mod
   const picture = (loaded: Loaded<Size> | undefined) => {
     shot.update(loaded)
     corners = loaded?.shown ? cornersOf(loaded) : []
-    board.update(shown.map, corners)
+    land.update(shown.map, shown.ground, corners)
   }
 
   const dispose = () => {
     // Frees the texture of the screenshot
     shot.update(undefined)
-    freeAll([scene, home], [...shot.shared, ...grass.shared, ...roads.shared(), ...holes.shared, ...gates.shared, ...ghost.shared])
+    freeAll([scene, home], [...shot.shared, ...grass.shared, ...roads.shared(), ...holes.shared, ...gates.shared, ...ghost.shared, ...land.shared()])
   }
   const fit = (pixels: number) => {
-    board.fit(pixels)
+    land.fit(pixels)
     gates.fit(pixels)
     ghost.fit(pixels)
   }
-  return { scene, update, fit, picture, ghost: (thing) => ghost.show(thing, shown.map, shown.bridges, shown.raised), thingAt: things.thingAt, dispose }
-}
-
-// -- Board --
-
-/** The board of land: the base square, and all things of the map and `also` with room around them. */
-export function landOf({ objects, walls, holes, gates, roads, grass = [] }: MapFile, also: readonly Point[] = []): Box {
-  const land = { ...BASE_LAND }
-  const hold = (minX: number, maxX: number, minZ: number, maxZ: number) => {
-    land.minX = Math.min(land.minX, minX - MARGIN)
-    land.maxX = Math.max(land.maxX, maxX + MARGIN)
-    land.minZ = Math.min(land.minZ, minZ - MARGIN)
-    land.maxZ = Math.max(land.maxZ, maxZ + MARGIN)
-  }
-  for (const { x, z } of objects) hold(x, x, z, z)
-  for (const { x, z } of holes) hold(x, x, z, z)
-  for (const [x, z] of also) hold(x, x, z, z)
-  // A file with a wrong width still opens: the check only lists it
-  const halfOf = (width: number) => Math.min(Math.max(width, 0), LIMITS.width) / 2
-  for (const { x, z, width } of gates) {
-    const half = halfOf(width)
-    hold(x - half, x + half, z - half, z + half)
-  }
-  for (const wall of walls) {
-    const { minX, maxX, minZ, maxZ } = areaOf(wall)
-    hold(minX, maxX, minZ, maxZ)
-  }
-  for (const { points, width } of roads) {
-    // The curve, not its points: it can swing out past them
-    const { minX, maxX, minZ, maxZ } = lineOf(points)
-    const half = halfOf(width)
-    hold(minX - half, maxX + half, minZ - half, maxZ + half)
-  }
-  for (const { plates } of grass) {
-    for (const [column, row] of plates) hold(column * GRASS_SIZE, (column + 1) * GRASS_SIZE, row * GRASS_SIZE, (row + 1) * GRASS_SIZE)
-  }
-  return land
-}
-
-// Dots and edge are in the paint of the board: no click finds them, and they stay as wide on the screen at each zoom
-const BOARD_VERTEX = `
-varying vec2 place;
-void main() {
-  vec4 world = modelMatrix * vec4(position, 1.0);
-  place = world.xz;
-  gl_Position = projectionMatrix * viewMatrix * world;
-}`
-const BOARD_FRAGMENT = `
-uniform vec3 paper, dots, edge, angle;
-uniform float apart, pixel;
-uniform vec2 low, high;
-varying vec2 place;
-void main() {
-  // Metres from the nearest dot, and pixels from the two nearest sides
-  // A little to the side: with the middle of a dot on the middle of a pixel it would be 1 or 3 pixels wide, not 2.
-  // Not 0.05: at round zooms the dots sit on twentieths of a pixel
-  vec2 off = abs(place - apart * floor(place / apart + 0.5) - 0.013 * pixel);
-  vec2 inset = min(place - low, high - place) / pixel;
-  float near = min(inset.x, inset.y), far = max(inset.x, inset.y);
-  vec3 colour = max(off.x, off.y) < pixel ? dots : paper;
-  if (near < 1.0) colour = edge;
-  if (near < 3.0 && far < 16.0) colour = angle;
-  gl_FragColor = vec4(colour, 1.0);
-  #include <colorspace_fragment>
-}`
-
-/** The board, and the invisible plane that hides what is below it. */
-function createBoard(map: MapFile) {
-  const uniforms = {
-    paper: { value: new Color('#fdfefb') },
-    dots: { value: new Color('#c9d3c6') },
-    edge: { value: new Color('#9fb0a3') },
-    angle: { value: new Color('#1f5c46') },
-    apart: { value: 1 }, // metres between two dots
-    pixel: { value: 1 }, // metres of one CSS pixel
-    low: { value: new Vector2() },
-    high: { value: new Vector2() },
-  }
-  let box = landOf(map)
-  const planeOf = ({ minX, maxX, minZ, maxZ }: Box) => {
-    uniforms.low.value.set(minX, minZ)
-    uniforms.high.value.set(maxX, maxZ)
-    return new PlaneGeometry(maxX - minX, maxZ - minZ).rotateX(-Math.PI / 2).translate((minX + maxX) / 2, 0, (minZ + maxZ) / 2)
-  }
-  const ground = new Mesh(planeOf(box), new ShaderMaterial({ uniforms, vertexShader: BOARD_VERTEX, fragmentShader: BOARD_FRAGMENT, ...FLAT }))
-  ground.name = 'ground'
-  ground.renderOrder = ORDER.ground
-  // As large as the board and no larger: it would hide the plain ground around it
-  const depth = new Mesh(ground.geometry, new MeshBasicMaterial({ colorWrite: false }))
-  depth.name = 'depth'
-  depth.renderOrder = ORDER.depth
-
-  const update = (map: MapFile, also: readonly Point[]) => {
-    const next = landOf(map, also)
-    if (JSON.stringify(next) === JSON.stringify(box)) return
-    box = next
-    ground.geometry.dispose()
-    ground.geometry = depth.geometry = planeOf(box)
-  }
-  const fit = (pixels: number) => {
-    // At least 24 pixels from dot to dot, so that they are never too dense
-    uniforms.apart.value = gridStep(pixels, 24)
-    uniforms.pixel.value = 1 / pixels
-  }
-  return { meshes: [ground, depth], update, fit }
+  return { scene, update, fit, picture, ghost: (thing) => ghost.show(thing, shown.map, shown.bridges, shown.raised, shown.ground), thingAt: things.thingAt, dispose }
 }
 
 // -- Screenshot --
@@ -316,32 +211,76 @@ const linear = (hex: string): Colour => {
 
 const towardCamera = (units: number) => ({ polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -units })
 
-type RoadPart = { own: string; at: number; flat?: Mesh; deck?: Mesh; edges?: LineSegments2 }
+const around = ({ minX, maxX, minZ, maxZ }: Box, by: number): Box => ({ minX: minX - by, maxX: maxX + by, minZ: minZ - by, maxZ: maxZ + by })
+const atPoint = (x: number, z: number): Box => ({ minX: x, maxX: x, minZ: z, maxZ: z })
+
+/** Whether the land under a box changed. */
+type Moved = (box: Box) => boolean
+
+/** Whether the land changed under any part of the road, or close beside it. */
+const movedUnder = ({ points, width }: Road, moved: Moved) => lineOf(points).chunks.some((chunk) => moved(around(chunk, halfOf(width) + 2 * LAND_STEP)))
+
+/** Whether two roads can share a place. */
+function canTouch(one: Road, two: Road): boolean {
+  const a = around(lineOf(one.points), halfOf(one.width)), b = around(lineOf(two.points), halfOf(two.width))
+  return a.minX <= b.maxX && a.maxX >= b.minX && a.minZ <= b.maxZ && a.maxZ >= b.minZ
+}
+
+// A road without heights and bridges lies on the land: it has no edge lines
+const canHaveEdges = (road: Road, bridges: readonly Bridge[]) => hasHeights(road.points) || bridges.some((bridge) => bridge.road === road.id)
+
+// position and level: of the triangles, to see whether a change of the land moved the road. beside: the roads that its edges were cut by
+type RoadPart = { own: string; at: number; position: Float32Array; level: number; flat?: Mesh; deck?: Mesh; edges?: LineSegments2; beside?: (RoadPart | undefined)[] }
+
+// Seen from straight above a road is one colour at every slope, or a slope looks like a fault. All of it is lit as a level road is
+function lightAsLevel(shader: { fragmentShader: string }) {
+  shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(mat3(viewMatrix) * vec3(0.0, 1.0, 0.0));')
+}
+
+const roadMaterial = (depth: MeshLambertMaterialParameters) => Object.assign(new MeshLambertMaterial({ vertexColors: true, ...LOOK, ...depth }), { onBeforeCompile: lightAsLevel })
 
 function createRoads(scene: Scene) {
-  const painted = new MeshLambertMaterial({ vertexColors: true, ...LOOK, ...FLAT })
+  const painted = roadMaterial(FLAT)
   // One for each step of the depth offset, kept until the end: a disposed material can make the card compile its shader again
   const steps: MeshLambertMaterial[] = []
-  const stepAt = (i: number) => (steps[i] ??= new MeshLambertMaterial({ vertexColors: true, ...LOOK, ...towardCamera(i + 1) }))
+  const stepAt = (i: number) => (steps[i] ??= roadMaterial(towardCamera(i + 1)))
   // 2 CSS pixels. Pulled to the camera as the decks are: else a steep ramp hides the inner half of its own edges
   const lined = new LineMaterial({ vertexColors: true, linewidth: 2, ...towardCamera(0) })
   let parts = new Map<Road, RoadPart>()
 
-  /** Without shadows a bridge looks like a flat crossing: a line on both edges where the road is above the ground, dark where it is level and light where it climbs. */
-  const edgesFor = (road: Road, bridges: readonly Bridge[]) => {
-    // Most roads are flat. A road drawn by hand is made again on each move, and its edges would cost a quarter of that
-    if (!hasHeights(road.points) && !bridges.some((bridge) => bridge.road === road.id)) return
+  /**
+   * Without shadows a bridge looks like a flat crossing: a line on both edges where the road is above the land beside it, dark where it is level and light where it climbs.
+   * `beside`: the roads that can cross it. An edge does not cross one at the same height.
+   */
+  const edgesFor = (road: Road, bridges: readonly Bridge[], ground: Ground, beside: readonly Road[]) => {
     const level = linear(EDGE_LEVEL), slope = linear(EDGE_SLOPE)
     const places: number[] = [], colours: number[] = []
-    for (const line of edgesOf(road, bridges, EDGE_LIFT)) {
+    const isInside = (x: number, y: number, z: number) =>
+      beside.some((other) => {
+        const found = nearestOn([x, z], lineOf(other.points), halfOf(other.width) - 0.05)
+        return found !== undefined && Math.abs(topAt(other, bridges, found.metres, ground) + EDGE_LIFT - y) < RAISED
+      })
+    const isOnLand = ([x, , z]: Point3) => ground.landAt(x, z) !== 0
+    // The same places without the land: what the points and the bridge of the road lift
+    const lifted = edgesOf(road, bridges, EDGE_LIFT, NO_LAND)
+    edgesOf(road, bridges, EDGE_LIFT, ground).forEach((line, side) => {
+      // Without land under it, a height of the road's own is enough: the smoothed base can be some millimetres up where the road has none
+      const isRaised = (i: number) => {
+        const [x, y, z] = line[i]
+        const land = ground.landAt(x, z)
+        return y - EDGE_LIFT - land > RAISED || (land === 0 && lifted[side][i][1] !== EDGE_LIFT)
+      }
       line.slice(1).forEach((to, i) => {
         const from = line[i]
-        if (Math.max(from[1], to[1]) <= EDGE_LIFT) return
-        const colour = Math.abs(from[1] - to[1]) < 1e-6 ? level : slope
+        if (!isRaised(i) && !isRaised(i + 1)) return
+        if (isInside((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2)) return
+        // Land that is not flat moves a level road by some millimetres from one piece to the next
+        const even = isOnLand(from) || isOnLand(to) ? 0.01 : 1e-6
+        const colour = Math.abs(from[1] - to[1]) < even ? level : slope
         places.push(...from, ...to)
         colours.push(...colour, ...colour)
       })
-    }
+    })
     if (!places.length) return
     const edges = new LineSegments2(new LineSegmentsGeometry().setPositions(places).setColors(colours), lined)
     edges.name = `edges:${road.id}`
@@ -350,9 +289,15 @@ function createRoads(scene: Scene) {
     return edges
   }
 
-  const partOf = (road: Road, bridges: readonly Bridge[], own: string, at: number): RoadPart => {
-    const shape = roadMesh(road, bridges, { road: linear(ROAD_COLOURS[road.surface]), paint: linear(PAINT), side: linear(SIDE) })
-    const position = new BufferAttribute(new Float32Array(shape.position), 3)
+  const shapeOf = (road: Road, bridges: readonly Bridge[], ground: Ground) =>
+    roadMesh(road, bridges, { road: linear(ROAD_COLOURS[road.surface]), paint: linear(PAINT), side: linear(SIDE) }, ground)
+
+  const sameShape = (part: RoadPart, { position, flat }: RoadMesh) =>
+    part.level === flat.length && part.position.length === position.length && position.every((value, i) => Math.fround(value) === part.position[i])
+
+  const partOf = (road: Road, shape: RoadMesh, own: string, at: number): RoadPart => {
+    const corners = new Float32Array(shape.position)
+    const position = new BufferAttribute(corners, 3)
     const color = new BufferAttribute(new Float32Array(shape.color), 3)
     const meshOf = (name: string, corners: number[]) => {
       if (!corners.length) return
@@ -362,18 +307,28 @@ function createRoads(scene: Scene) {
       scene.add(mesh)
       return mesh
     }
-    return { own, at, flat: meshOf('flat', shape.flat), deck: meshOf('raised', shape.raised), edges: edgesFor(road, bridges) }
+    return { own, at, position: corners, level: shape.flat.length, flat: meshOf('flat', shape.flat), deck: meshOf('raised', shape.raised) }
+  }
+
+  const drop = (mesh: Mesh | undefined) => {
+    mesh?.removeFromParent()
+    mesh?.geometry.dispose()
   }
 
   /** Returns the roads that were made again, came, went or moved in the list, old and new: the holes look at them. */
-  const update = (roads: readonly Road[], bridges: readonly Bridge[]) => {
+  const update = (roads: readonly Road[], bridges: readonly Bridge[], ground: Ground, moved: Moved) => {
     const changed: Road[] = []
     const next = new Map<Road, RoadPart>()
     let raised = 0
     roads.forEach((road, at) => {
       const own = JSON.stringify(bridges.filter((bridge) => bridge.road === road.id))
       const old = parts.get(road)
-      const part = old?.own === own ? old : partOf(road, bridges, own, at)
+      let part = old?.own === own ? old : undefined
+      // The land under it can change with the paint or with another road: its triangles are calculated again and compared
+      if (!part || movedUnder(road, moved)) {
+        const shape = shapeOf(road, bridges, ground)
+        if (!part || !sameShape(part, shape)) part = partOf(road, shape, own, at)
+      }
       if (part !== old || part.at !== at) changed.push(road)
       part.at = at
       if (part.flat) part.flat.renderOrder = ORDER.road + at
@@ -387,25 +342,43 @@ function createRoads(scene: Scene) {
     for (const [road, part] of parts) {
       if (next.get(road) === part) continue
       if (!next.has(road)) changed.push(road)
-      for (const mesh of [part.flat, part.deck, part.edges]) {
-        mesh?.removeFromParent()
-        mesh?.geometry.dispose()
-      }
+      for (const mesh of [part.flat, part.deck, part.edges]) drop(mesh)
     }
     parts = next
+
+    // The edges again only where this road, a road that crosses it or the land beside it changed
+    for (const [road, part] of next) {
+      if (!canHaveEdges(road, bridges)) continue
+      const beside = roads.filter((other) => other !== road && canTouch(road, other))
+      const now = beside.map((other) => next.get(other))
+      if (part.beside?.length === now.length && now.every((one, i) => one === part.beside?.[i]) && !movedUnder(road, moved)) continue
+      part.beside = now
+      drop(part.edges)
+      part.edges = edgesFor(road, bridges, ground, beside)
+    }
     return { changed, raised }
   }
   return { update, shared: () => [painted, lined, ...steps] }
 }
 
 /** Puts each corner 1 cm above the road at its own place along it. False: the road is on the ground there and the hole stays flat. */
-function layOn(shape: BufferGeometry, hole: Hole, road: Road, bridges: readonly Bridge[]): boolean {
+function layOn(shape: BufferGeometry, hole: Hole, road: Road, bridges: readonly Bridge[], ground: Ground): boolean {
   const metresOf = metresOfHole(hole, road)
   const position = shape.getAttribute('position')
   const metres = Array.from({ length: position.count }, (_, i) => metresOf(position.getX(i), position.getZ(i)))
   // The road is drawn in parts of up to 1 m, so its raised part can start up to 1 m before the road leaves the ground
-  if (!metres.some((at) => [at - 1, at, at + 1].some((near) => topAt(road, bridges, near) > 0))) return false
-  metres.forEach((at, i) => position.setY(i, topAt(road, bridges, at) + 0.01))
+  if (!metres.some((at) => [at - 1, at, at + 1].some((near) => topAt(road, bridges, near, ground) !== 0))) return false
+  metres.forEach((at, i) => position.setY(i, topAt(road, bridges, at, ground) + 0.01))
+  shape.computeBoundingSphere()
+  return true
+}
+
+/** A hole off every road lies on the land. False: the land is at 0 there and it stays flat. */
+function standOn(shape: BufferGeometry, ground: Ground): boolean {
+  const position = shape.getAttribute('position')
+  const heights = Array.from({ length: position.count }, (_, i) => ground.landAt(position.getX(i), position.getZ(i)))
+  if (heights.every((height) => height === 0)) return false
+  heights.forEach((height, i) => position.setY(i, height + 0.01))
   shape.computeBoundingSphere()
   return true
 }
@@ -424,10 +397,10 @@ function createHoles(scene: Object3D, shapes: Models['shapes']) {
   const raised = new MeshLambertMaterial({ color: '#26221f', ...LOOK, ...towardCamera(1) })
   let parts = new Map<Hole, Mesh>()
 
-  const meshOf = (hole: Hole, lid: BufferGeometry, roads: readonly Road[], bridges: readonly Bridge[]) => {
+  const meshOf = (hole: Hole, lid: BufferGeometry, roads: readonly Road[], bridges: readonly Bridge[], ground: Ground) => {
     const shape = lid.clone().rotateY(hole.turn).translate(hole.x, 0, hole.z)
-    const road = roadOfHole(hole, roads, bridges)
-    const isRaised = road !== undefined && layOn(shape, hole, road, bridges)
+    const road = roadOfHole(hole, roads, bridges, ground)
+    const isRaised = road ? layOn(shape, hole, road, bridges, ground) : standOn(shape, ground)
     const mesh = new Mesh(shape, isRaised ? raised : painted)
     mesh.name = `hole:${hole.id}`
     mesh.renderOrder = isRaised ? 0 : ORDER.hole
@@ -435,7 +408,7 @@ function createHoles(scene: Object3D, shapes: Models['shapes']) {
     return mesh
   }
 
-  const update = ({ holes, roads }: MapFile, bridges: readonly Bridge[], changed: readonly Road[], raisedRoads: number) => {
+  const update = ({ holes, roads }: MapFile, bridges: readonly Bridge[], changed: readonly Road[], raisedRoads: number, ground: Ground, moved: Moved) => {
     // Nearer than every raised road, or the road hides its own hole
     raised.polygonOffsetUnits = -(raisedRoads + 1)
     const next = new Map<Hole, Mesh>()
@@ -443,7 +416,8 @@ function createHoles(scene: Object3D, shapes: Models['shapes']) {
       const lid = shapes.get(`${hole.asset}_Lid`)
       if (!lid) continue
       const old = parts.get(hole)
-      next.set(hole, old && !changed.some((road) => canReach(road, hole)) ? old : meshOf(hole, lid, roads, bridges))
+      const stays = old && !changed.some((road) => canReach(road, hole)) && !moved(around(atPoint(hole.x, hole.z), 2 * LAND_STEP))
+      next.set(hole, stays ? old : meshOf(hole, lid, roads, bridges, ground))
     }
     for (const [hole, mesh] of parts) {
       if (next.get(hole) === mesh) continue
@@ -457,7 +431,8 @@ function createHoles(scene: Object3D, shapes: Models['shapes']) {
 
 // -- Things --
 
-type Thing = { name: string; x: number; z: number; turn: number; scale: number; seed: number }
+// footprint: of a wall piece, which stands at the lowest land under it
+type Thing = { name: string; x: number; z: number; turn: number; scale: number; seed: number; footprint?: Shape }
 /** What one object, wall, unknown hole or unknown grass square has in the batch. */
 type Source = { id?: string; things: () => Thing[] }
 
@@ -466,9 +441,30 @@ const thing = (name: string, x: number, z: number, turn: number, scale = 1, seed
 
 function wallThings(wall: Wall): Thing[] {
   const places = placesOf(wall)
-  const piece = (name: string, at: number) => thing(`${wall.asset}_${name}`, places[at].x, places[at].z, places[at].turn)
-  return [...wall.pieces.map(piece), piece('End_Start', 0), piece('End_Finish', wall.pieces.length)]
+  // The shapes are the start end, the pieces and the finish end
+  const { shapes } = areaOf(wall)
+  const piece = (name: string, at: number, shape: number): Thing => ({ ...thing(`${wall.asset}_${name}`, places[at].x, places[at].z, places[at].turn), footprint: shapes[shape] })
+  return [...wall.pieces.map((name, i) => piece(name, i, i + 1)), piece('End_Start', 0, 0), piece('End_Finish', wall.pieces.length, shapes.length - 1)]
 }
+
+/** Along its sides every half metre, and at the corners of the land inside it. */
+function lowestUnder(shape: Shape, ground: Ground): number {
+  let lowest = Infinity
+  const look = (x: number, z: number) => {
+    lowest = Math.min(lowest, ground.landAt(x, z))
+  }
+  shape.points.forEach(([x, z], i) => {
+    const [toX, toZ] = shape.points[(i + 1) % shape.points.length]
+    const steps = Math.ceil(Math.hypot(toX - x, toZ - z) / 0.5)
+    for (let k = 0; k < steps; k++) look(x + (k / steps) * (toX - x), z + (k / steps) * (toZ - z))
+  })
+  for (let x = Math.ceil(shape.minX / LAND_STEP) * LAND_STEP; x <= shape.maxX; x += LAND_STEP) {
+    for (let z = Math.ceil(shape.minZ / LAND_STEP) * LAND_STEP; z <= shape.maxZ; z += LAND_STEP) if (distanceToShape([x, z], shape) === 0) look(x, z)
+  }
+  return lowest
+}
+
+const standsAt = ({ x, z, footprint }: Thing, ground: Ground) => (ground.isFlat ? 0 : footprint ? lowestUnder(footprint, ground) : ground.landAt(x, z))
 
 /** By the object of the map that they come from: an id can be there two times. */
 function sourcesOf({ objects, walls, holes, grass = [] }: MapFile, models: Models): Map<object, Source> {
@@ -496,7 +492,7 @@ function redBox(): BufferGeometry {
 function createThings(scene: Object3D, models: Models, name = 'things') {
   let batch: BatchedMesh | undefined
   const shapeIds = new Map<string, number>() // a shape stays in the batch until the end
-  const placed = new Map<object, number[]>() // the instances of each source
+  const placed = new Map<object, { instances: number[]; things: Thing[] }>() // by source
   const ids: (string | undefined)[] = [] // by instance
 
   /** The batch with room for `count` more instances and these shapes. */
@@ -521,7 +517,7 @@ function createThings(scene: Object3D, models: Models, name = 'things') {
     return batch
   }
 
-  const add = (sources: readonly [object, Source][]) => {
+  const add = (sources: readonly [object, Source][], ground: Ground) => {
     const shapes = new Map<string, BufferGeometry>() // the ones that are not in the batch yet
     const added = sources.map(([source, { id, things }]) => ({
       source,
@@ -540,29 +536,40 @@ function createThings(scene: Object3D, models: Models, name = 'things') {
     for (const [key, shape] of shapes) shapeIds.set(key, into.addGeometry(shape))
     const matrix = new Matrix4(), at = new Vector3(), turned = new Quaternion(), size = new Vector3()
     for (const { source, id, things } of added) {
-      placed.set(source, things.map(({ key, x, z, turn, scale }) => {
-        const instance = into.addInstance(shapeIds.get(key) ?? 0)
-        into.setMatrixAt(instance, matrix.compose(at.set(x, 0, z), turned.setFromAxisAngle(UP, turn), size.setScalar(scale)))
+      const instances = things.map((item) => {
+        const instance = into.addInstance(shapeIds.get(item.key) ?? 0)
+        into.setMatrixAt(instance, matrix.compose(at.set(item.x, standsAt(item, ground), item.z), turned.setFromAxisAngle(UP, item.turn), size.setScalar(item.scale)))
         ids[instance] = id
         return instance
-      }))
+      })
+      placed.set(source, { instances, things })
     }
   }
 
-  const update = (sources: ReadonlyMap<object, Source>) => {
-    let removed = false
-    for (const [source, instances] of placed) {
-      if (sources.has(source)) continue
-      for (const instance of instances) {
-        batch?.deleteInstance(instance)
-        ids[instance] = undefined
+  const update = (sources: ReadonlyMap<object, Source>, ground: Ground, moved: Moved) => {
+    let changed = false
+    const matrix = new Matrix4()
+    for (const [source, { instances, things }] of placed) {
+      if (!sources.has(source)) {
+        for (const instance of instances) {
+          batch?.deleteInstance(instance)
+          ids[instance] = undefined
+        }
+        placed.delete(source)
+        changed = true
+        continue
       }
-      placed.delete(source)
-      removed = true
+      // What stays goes up and down with the land
+      things.forEach((item, i) => {
+        if (!batch || !moved(item.footprint ?? atPoint(item.x, item.z))) return
+        batch.getMatrixAt(instances[i], matrix)
+        batch.setMatrixAt(instances[i], matrix.setPosition(item.x, standsAt(item, ground), item.z))
+        changed = true
+      })
     }
     const fresh = [...sources].filter(([source]) => !placed.has(source))
-    if (fresh.length) add(fresh)
-    if (batch && (removed || fresh.length)) {
+    if (fresh.length) add(fresh, ground)
+    if (batch && (changed || fresh.length)) {
       // Three.js keeps these from before the change, for a ray and for the camera
       batch.boundingSphere = null
       batch.boundingBox = null
@@ -619,8 +626,10 @@ function createGates(scene: Object3D) {
     return { frame, beam: beam.geometry, way }
   }
 
-  const update = (gates: readonly Gate[]) => {
+  const update = (gates: readonly Gate[], ground: Ground) => {
     const next = new Map(gates.map((gate) => [gate, parts.get(gate) ?? partOf(gate)]))
+    // The arrow is in the frame, so it goes with it
+    for (const [{ x, z, height }, { frame }] of next) frame.position.y = height + ground.landAt(x, z)
     for (const [gate, { frame, beam }] of parts) {
       if (next.has(gate)) continue
       frame.removeFromParent()
@@ -663,11 +672,17 @@ function createGhost(scene: Scene, models: Models) {
   // Half clear things are drawn after the depth plane, so a flat hole is tested against it and pulled in front of it
   Object.assign(holes.shared[0], { depthTest: true }, towardCamera(4))
 
-  const show = (thing: Found | undefined, { roads }: MapFile, bridges: readonly Bridge[], raised: number) => {
+  let on: Ground | undefined
+  const show = (thing: Found | undefined, map: MapFile, bridges: readonly Bridge[], raised: number, ground: Ground) => {
+    const { roads } = map
     const only: MapFile = { version: 1, id: '', roads, gates: [], objects: thing?.kind === 'object' ? [thing.value] : [], walls: thing?.kind === 'wall' ? [thing.value] : [], holes: thing?.kind === 'hole' ? [thing.value] : [] }
-    things.update(sourcesOf(only, models))
-    holes.update(only, bridges, [], raised)
-    gates.update(thing?.kind === 'gate' ? [thing.value] : [])
+    // The ground of the whole map, not of this one thing. What stays is placed again only on another ground
+    const isNew = ground !== on
+    const moved = () => isNew
+    on = ground
+    things.update(sourcesOf(only, models), ground, moved)
+    holes.update(only, bridges, [], raised, ground, moved)
+    gates.update(thing?.kind === 'gate' ? [thing.value] : [], ground)
     root.traverse((object) => {
       if (object instanceof Mesh) for (const material of [object.material].flat()) Object.assign(material, HALF)
     })

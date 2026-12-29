@@ -4,8 +4,8 @@ import type { Tool } from '../src/editor.ts'
 import { TABS, openTab, sizeText, tabOf, toolOfTab } from '../src/tabs.ts'
 
 test('each tool has its tab', () => {
-  const tools: Tool[] = ['select', 'asphalt', 'dirt', 'sand', 'wet', 'object', 'brush', 'wall', 'grass', 'hole', 'gate', 'scale', 'picture']
-  assert.deepEqual(tools.map(tabOf), ['select', 'roads', 'roads', 'roads', 'roads', 'nature', 'nature', 'walls', 'grass', 'holes', 'holes', 'screenshot', 'screenshot'])
+  const tools: Tool[] = ['select', 'asphalt', 'dirt', 'sand', 'wet', 'object', 'brush', 'wall', 'grass', 'land', 'hole', 'gate', 'scale', 'picture']
+  assert.deepEqual(tools.map(tabOf), ['select', 'roads', 'roads', 'roads', 'roads', 'nature', 'nature', 'walls', 'grass', 'land', 'holes', 'holes', 'screenshot', 'screenshot'])
 })
 
 test('the screenshot tab stays open with Select, and another tool takes its tab', () => {
@@ -16,7 +16,7 @@ test('the screenshot tab stays open with Select, and another tool takes its tab'
 })
 
 test('a tab gives its last tool, at first its first one, and the screenshot always Select', () => {
-  assert.deepEqual(TABS.map(([tab]) => toolOfTab(tab, {})), ['select', 'asphalt', 'object', 'wall', 'grass', 'hole', 'select'])
+  assert.deepEqual(TABS.map(([tab]) => toolOfTab(tab, {})), ['select', 'asphalt', 'object', 'wall', 'grass', 'land', 'hole', 'select'])
   assert.equal(toolOfTab('roads', { roads: 'wet' }), 'wet')
   assert.equal(toolOfTab('nature', { nature: 'brush' }), 'brush')
   assert.equal(toolOfTab('holes', { holes: 'gate' }), 'gate')

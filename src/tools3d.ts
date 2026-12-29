@@ -6,6 +6,7 @@ import type { Bridge } from './bridges.ts'
 import type { Point } from './curve.ts'
 import { isPlaceTool, isRoadTool } from './editor.ts'
 import type { Editor } from './editor.ts'
+import { groundOf } from './ground.ts'
 import { turnTo } from './handles.ts'
 import { heightOf } from './heights.ts'
 import { findItem } from './items.ts'
@@ -203,7 +204,7 @@ export function createTools({ canvas, camera, orbit, editor, picture, marks, see
     const where = onRoad?.at ?? ground(x, y)
     if (!where) return
     // The Hole tool also needs the road that is seen there: no other road may get the hole
-    const road = found?.kind === 'hole' ? roadOfHole(found.value, map.roads, bridges())?.id : hit?.selection.road
+    const road = found?.kind === 'hole' ? roadOfHole(found.value, map.roads, bridges(), groundOf(map))?.id : hit?.selection.road
     const seenRoad = road === undefined ? null : { road }
     return { where, tolerance: reach(), seen: tool === 'hole' ? seenRoad : undefined, bridges: bridges() }
   }

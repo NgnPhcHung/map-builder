@@ -4,6 +4,7 @@ import { bridgesOf } from '../src/bridges.ts'
 import { lineOf } from '../src/curve.ts'
 import type { Point } from '../src/curve.ts'
 import { createEditor } from '../src/editor.ts'
+import { FLAT } from '../src/ground.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
 import { errorLines, mouseLines, selectedLines } from '../src/mark-lines.ts'
 import type { Line3 } from '../src/mark-lines.ts'
@@ -29,7 +30,7 @@ function isCircle(line: Line3, [x, z]: Point, radius: number, height?: number) {
 test('the edges of a raised road lie on it', () => {
   const raised = road('a', [[-40, 0, 0], [0, 0, 6], [40, 20, 6]], { width: 8 })
   const map = mapOf({ roads: [raised] })
-  const { bridges } = bridgesOf(map.roads)
+  const { bridges } = bridgesOf(map)
   const lines = selectedLines(map, { road: 'a', point: 1 }, bridges)
   assert.equal(lines.length, 2)
   const centre = lineOf(raised.points)
@@ -38,7 +39,7 @@ test('the edges of a raised road lie on it', () => {
       const on = nearestOn([x, z], centre, 100)
       assert.ok(on)
       near(Math.hypot(x - on.at[0], z - on.at[1]), 4, 0.01)
-      near(y, topAt(raised, bridges, on.metres) + 0.05, 0.02)
+      near(y, topAt(raised, bridges, on.metres, FLAT) + 0.05, 0.02)
     }
     // From one end to the other
     for (const [[endX, endZ], height, [x, y, z]] of [[raised.points[0], 0, line[0]], [raised.points[2], 6, line[line.length - 1]]] as const) {
@@ -50,7 +51,7 @@ test('the edges of a raised road lie on it', () => {
   lines[0].forEach(([x, , z], i) => near(Math.hypot(x - lines[1][i][0], z - lines[1][i][2]), 8, 0.01))
 
   const roads = [road('low', [[-200, 0], [200, 0]]), road('high', [[0, -200], [0, 200]])]
-  const [edge] = selectedLines(mapOf({ roads }), { road: 'high' }, bridgesOf(roads).bridges)
+  const [edge] = selectedLines(mapOf({ roads }), { road: 'high' }, bridgesOf({ roads, gates: [] }).bridges)
   near(Math.max(...edge.map(([, y]) => y)), 6.25, 1e-6)
 })
 
@@ -64,7 +65,7 @@ test('a circle around an object, a hole on a deck, a gate; the outline of a wall
     gates: [{ id: 'g', x: 0, z: 30, height: 5, turn: 0, width: 8 }],
     walls: [wall],
   })
-  const { bridges } = bridgesOf(map.roads)
+  const { bridges } = bridgesOf(map)
   const of = (item: string) => {
     const lines = selectedLines(map, { item }, bridges)
     assert.equal(lines.length, item === 'w' ? 4 : 1)
@@ -77,7 +78,7 @@ test('a circle around an object, a hole on a deck, a gate; the outline of a wall
   const [hole] = of('h')
   isCircle(hole, [5, 0], 1.1)
   const centre = lineOf(climb.points)
-  for (const [x, y, z] of hole) near(y, topAt(climb, bridges, nearestOn([x, z], centre, 100)?.metres ?? NaN) + 0.05, 0.01)
+  for (const [x, y, z] of hole) near(y, topAt(climb, bridges, nearestOn([x, z], centre, 100)?.metres ?? NaN, FLAT) + 0.05, 0.01)
   // Not flat: each place has its own height
   assert.ok(Math.max(...hole.map(([, y]) => y)) - Math.min(...hole.map(([, y]) => y)) > 0.1)
 
@@ -108,7 +109,7 @@ test('errors have the same shapes; an id of no thing has none', () => {
 
   const roads = [road('low', [[-200, 0], [200, 0]]), road('high', [[0, -200], [0, 200]])]
   const over = mapOf({ roads, holes: [{ id: 'h', asset: 'Road_Pothole', x: 0, z: 0, turn: 0 }] })
-  const { bridges } = bridgesOf(roads)
+  const { bridges } = bridgesOf({ roads, gates: [] })
   // The hole and the road are marked 6.2 m up, on the bridge
   near(errorLines(over, new Set(['h']), bridges)[0][0][1], 6.25)
   near(Math.max(...errorLines(over, new Set(['high']), bridges)[0].map(([, y]) => y)), 6.25)
@@ -184,7 +185,7 @@ test('a road of one point has no lines and nothing throws', () => {
     holes: [{ id: 'h', asset: 'Road_Pothole', x: 0, z: 0, turn: 0 }, { id: 'lost', asset: 'Hole_Nothing', x: 30, z: 40, turn: 0 }],
     walls: [{ id: 'w', asset: 'Wall_Nothing', x: 100, z: 100, turn: 0, pieces: ['Nothing'] }],
   })
-  const { bridges } = bridgesOf(map.roads)
+  const { bridges } = bridgesOf(map)
   for (const { id } of roads) assert.deepEqual(selectedLines(map, { road: id }, bridges), [])
   assert.deepEqual(errorLines(map, new Set(roads.map(({ id }) => id)), bridges), [])
   const marks = errorLines(map, new Set(['o', 'h', 'lost', 'w']), bridges)
@@ -217,4 +218,44 @@ test('each chosen object has a ring, and no other thing', () => {
   near(lines[0][0][2], 0)
   near(lines[1][0][2], 5)
   assert.deepEqual(selectedLines(map, undefined, [], []), [])
+})
+
+test('the lines of a road on painted land, and of a hole on it, are at the height of the land', () => {
+  const on = road('a', [[0, -100], [100, -100]])
+  // Painted 5 m from x = -40 to 140 and z = -140 to -60
+  const land = Array.from({ length: 46 * 21 }, (_, k): [number, number, number] => [Math.floor(k / 21) - 10, (k % 21) - 35, 5])
+  const map = mapOf({ roads: [on], holes: [{ id: 'h', asset: 'Road_Pothole', x: 50, z: -100, turn: 0 }], land })
+  for (const line of selectedLines(map, { road: 'a', point: 0 }, [])) for (const [, y] of line) near(y, 5.05)
+  isCircle(errorLines(map, new Set(['h']), [])[0], [50, -100], 0.5, 5.05)
+})
+
+test('rings, outlines, the brush and the draft are at the height of the land', () => {
+  // Painted 5 m from x = -40 to 140 and z = -140 to -60
+  const land = Array.from({ length: 46 * 21 }, (_, k): [number, number, number] => [Math.floor(k / 21) - 10, (k % 21) - 35, 5])
+  const map = mapOf({
+    land,
+    objects: [rock('o', 20, -100), rock('p', 40, -100)],
+    holes: [{ id: 'h', asset: 'Road_Pothole', x: 50, z: -100, turn: 0 }],
+    gates: [{ id: 'g', x: 60, z: -100, height: 2, turn: 0, width: 8 }],
+    walls: [{ id: 'w', asset: 'Wall_Soil', x: 80, z: -100, turn: 0, pieces: ['Straight_A'] }],
+  })
+  const heights = (lines: Line3[]) => [...new Set(lines.flat().map(([, y]) => Math.round(y * 100) / 100))]
+  for (const item of ['o', 'h', 'w']) assert.deepEqual(heights(selectedLines(map, { item }, [])), [5.05], item)
+  assert.deepEqual(heights(selectedLines(map, { item: 'g' }, [])), [7.05])
+  assert.deepEqual(heights(selectedLines(map, undefined, [], ['o', 'p'])), [5.05])
+  assert.deepEqual(heights(errorLines(map, new Set(['o', 'h', 'w']), [])), [5.05])
+
+  const editor = createEditor(map)
+  editor.setTool('brush')
+  assert.deepEqual(heights(mouseLines(editor.getSnapshot(), [20, -100])), [5.05])
+  editor.setTool('asphalt')
+  editor.press([0, -100], 1, 1000)
+  assert.deepEqual(heights(mouseLines(editor.getSnapshot(), [100, -100])), [5.05])
+})
+
+test('the circle of the Land brush is at the mouse', () => {
+  const editor = createEditor()
+  editor.setTool('land')
+  editor.setLand({ radius: 12 })
+  isCircle(mouseLines(editor.getSnapshot(), [100, 100])[0], [100, 100], 12, 0.05)
 })

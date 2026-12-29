@@ -5,10 +5,13 @@ import type { Editor, Selection, Tool } from '../src/editor.ts'
 import type { Point, RoadPoint } from '../src/curve.ts'
 import { bridgesOf } from '../src/bridges.ts'
 import { exportMap, openFile } from '../src/files.ts'
+import { FLAT, groundOf } from '../src/ground.ts'
+import { heightOf } from '../src/heights.ts'
+import type { LandBrush } from '../src/land.ts'
 import { GROUPS, familyOf, turnOfRoad } from '../src/items.ts'
 import { LIMITS, readMap } from '../src/map-file.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
-import { roadOfHole } from '../src/road-shape.ts'
+import { lengthOf, roadOfHole } from '../src/road-shape.ts'
 import { areaOf } from '../src/walls.ts'
 
 let time = 0
@@ -470,12 +473,12 @@ const asphalt = (id: string, width: number, points: RoadPoint[]): Road => ({ id,
 const crossing = [asphalt('lower', 10.6, [[-200, 0], [200, 0]]), asphalt('deck', 8, [[0, -200], [0, 200]])]
 const holesOn = (roads: Road[], random?: () => number) => {
   const editor = createEditor({ ...emptyMap(), roads }, random)
-  const { bridges } = bridgesOf(roads)
+  const { bridges } = bridgesOf({ roads: roads, gates: [] })
   editor.setTool('hole')
   let time = 0
   const press = (at: Point, seen?: Selection | null) => editor.press(at, 1, (time += 1000), false, seen, bridges)
   const holes = () => editor.getSnapshot().map.holes
-  return { editor, press, holes, roadsUnderHoles: () => holes().map((hole) => roadOfHole(hole, roads, bridges)?.id) }
+  return { editor, press, holes, roadsUnderHoles: () => holes().map((hole) => roadOfHole(hole, roads, bridges, FLAT)?.id) }
 }
 
 test('a seen road under another road gets no hole, and no undo step', () => {
@@ -635,7 +638,7 @@ test('the next object is rolled before the click, and anew after it, for another
 
 test('preview takes the road seen on the map and the bridges, as press does', () => {
   const { editor, press, holes } = holesOn(crossing)
-  const { bridges } = bridgesOf(crossing)
+  const { bridges } = bridgesOf({ roads: crossing, gates: [] })
   assert.equal(editor.preview([0, 0], 1, { road: 'lower' }, bridges), undefined)
   assert.equal(editor.preview([0, 8], 1, null, bridges), undefined)
   for (const [at, road] of [[[0, 0], 'deck'], [[12, 0], 'lower']] satisfies [Point, string][]) {
@@ -889,7 +892,7 @@ test('copy of a hole on a bend turns with the road', () => {
   assert.equal(holes.length, 5)
   for (const next of holes) {
     assert.ok(Math.abs(next.turn - turnOfRoad(bend.points, [next.x, next.z])) < 0.05, `${next.turn}`)
-    assert.equal(roadOfHole(next, [bend], [])?.id, 'a')
+    assert.equal(roadOfHole(next, [bend], [], FLAT)?.id, 'a')
   }
   assert.ok(holes[4].turn > holes[0].turn + 0.3)
 })
@@ -921,7 +924,7 @@ test('the notice "No room for a copy" goes away with Delete, for one thing and f
 })
 
 test('the copy of a hole stays on the road of the first one, under a bridge and on it', () => {
-  const { bridges } = bridgesOf(crossing)
+  const { bridges } = bridgesOf({ roads: crossing, gates: [] })
   // The lower road goes along x under the deck, which is 8 m wide around x = 0
   for (const [id, hole] of [['lower', holeAt('h', -5, 0)], ['deck', holeAt('h', 0, -3, -Math.PI / 2)]] as const) {
     const editor = createEditor({ ...emptyMap(), roads: crossing, holes: [hole] })
@@ -929,7 +932,7 @@ test('the copy of a hole stays on the road of the first one, under a bridge and 
     for (let i = 0; i < 6; i++) editor.copy(bridges)
     const { holes } = editor.getSnapshot().map
     assert.equal(holes.length, 7, id)
-    assert.deepEqual(holes.map((next) => roadOfHole(next, crossing, bridges)?.id), Array(7).fill(id), id)
+    assert.deepEqual(holes.map((next) => roadOfHole(next, crossing, bridges, FLAT)?.id), Array(7).fill(id), id)
   }
 })
 
@@ -1676,4 +1679,150 @@ test('a drag back to its start, or with equal places: no two equal points next t
   drag(editor, [[100.5, 0], [100, 0], [130, 0]])
   editor.endDrag()
   assert.deepEqual(roadPointsOf(editor)[1], [[100, 0], [130, 0]])
+})
+
+// -- Land --
+
+const cornerOf = (editor: Editor, column: number, row: number) => editor.getSnapshot().map.land?.find(([c, r]) => c === column && r === row)?.[2] ?? 0
+/** One press of the Land tool. */
+const paintLand = (editor: Editor, at: Point, patch: Partial<LandBrush> = {}) => {
+  editor.setTool('land')
+  editor.setLand({ mode: 'raise', radius: 8, step: 0.5, ...patch })
+  assert.equal(click(editor, at), 'stroke')
+  editor.endDrag()
+}
+
+test('a click with the Land tool paints once and is one undo step; Clear leaves no land field', () => {
+  const editor = createEditor()
+  paintLand(editor, [100, 100])
+  assert.equal(cornerOf(editor, 25, 25), 0.5)
+  editor.undo()
+  assert.equal('land' in editor.getSnapshot().map, false)
+  assert.equal(editor.getSnapshot().canUndo, false)
+  editor.redo()
+  assert.equal(cornerOf(editor, 25, 25), 0.5)
+  paintLand(editor, [100, 100], { mode: 'clear' })
+  assert.equal('land' in editor.getSnapshot().map, false)
+})
+
+test('one press with many moves is one undo step, and Escape takes the stroke back', () => {
+  const editor = createEditor()
+  paintLand(editor, [100, 100])
+  const before = editor.getSnapshot().map
+  click(editor, [100, 100])
+  editor.paintTo([140, 100])
+  editor.paintTo([100, 100])
+  assert.equal(cornerOf(editor, 25, 25), 1)
+  assert.equal(editor.isDragging(), true)
+  editor.escape()
+  assert.equal(editor.getSnapshot().map, before)
+  assert.equal(editor.getSnapshot().tool, 'land')
+  click(editor, [100, 100])
+  editor.paintTo([140, 100])
+  editor.endDrag()
+  assert.equal(cornerOf(editor, 35, 25), 0.5)
+  editor.undo()
+  assert.equal(editor.getSnapshot().map, before)
+})
+
+test('the step and the radius of the Land brush stay in their limits', () => {
+  const editor = createEditor()
+  editor.setLand({ radius: 500, step: 0.04 })
+  assert.deepEqual(editor.getSnapshot().landBrush, { mode: 'raise', radius: 50, step: 0.1 })
+  editor.setLand({ mode: 'lower', radius: 0, step: 99 })
+  assert.deepEqual(editor.getSnapshot().landBrush, { mode: 'lower', radius: 1, step: 10 })
+  editor.setLand({ radius: NaN, step: 1.26 })
+  editor.setLand({ step: 1.26 })
+  assert.deepEqual(editor.getSnapshot().landBrush, { mode: 'lower', radius: 1, step: 1.3 })
+})
+
+test('a full land gives a message, and the next stroke starts without it', () => {
+  const land = Array.from({ length: LIMITS.land }, (_, i): [number, number, number] => [-500 + (i % 400), -500 + Math.floor(i / 400), 1])
+  const editor = createEditor({ ...emptyMap(), land })
+  const before = editor.getSnapshot().map
+  paintLand(editor, [100, 100])
+  assert.equal(editor.getSnapshot().notice, `No more than ${LIMITS.land} land corners`)
+  assert.equal(editor.getSnapshot().map, before)
+  assert.equal(editor.getSnapshot().canUndo, false)
+  paintLand(editor, [-1600, -1600])
+  assert.equal(editor.getSnapshot().notice, '')
+})
+
+/** A road over a hill, its middle point 2 m above the land, and that point selected. */
+const onHill = () => {
+  const editor = withRoad()
+  paintLand(editor, [0, -30], { radius: 50, step: 10 })
+  editor.setTool('select')
+  click(editor, [0, -30])
+  editor.setHeight(2)
+  return editor
+}
+/** The height that the land lifts the road by at its middle. */
+const baseInMiddle = (editor: Editor) => {
+  const { map } = editor.getSnapshot()
+  return groundOf(map).baseAt(map.roads[0], lengthOf(map.roads[0]) / 2)
+}
+
+test('"Own height" and back leaves each point of a road where it is, one undo step each', () => {
+  const editor = onHill()
+  const before = editor.getSnapshot().map
+  const [road] = before.roads
+  const base = baseInMiddle(editor)
+  assert.ok(base > 5)
+  editor.setRoad({ ownHeight: false })
+  assert.equal(editor.getSnapshot().map, before)
+
+  editor.setRoad({ ownHeight: true })
+  const [own] = roads(editor)
+  assert.equal(own.ownHeight, true)
+  assert.equal(heightOf(own.points[1]), (Math.round(base * 10) + 20) / 10)
+  // The ends are on the hill too, at the land under them
+  assert.ok(heightOf(own.points[0]) > 1 && heightOf(own.points[2]) > 1)
+  assert.equal(baseInMiddle(editor), 0)
+
+  editor.setRoad({ ownHeight: false })
+  assert.deepEqual(roads(editor)[0], road)
+  assert.equal('ownHeight' in roads(editor)[0], false)
+  editor.undo()
+  assert.equal(roads(editor)[0], own)
+  editor.undo()
+  assert.equal(editor.getSnapshot().map, before)
+})
+
+test('back to "Follow the land" a point below the land goes up to it', () => {
+  const editor = onHill()
+  editor.setRoad({ ownHeight: true })
+  editor.setHeight(-5)
+  editor.setRoad({ ownHeight: false })
+  assert.deepEqual(roads(editor)[0].points[1], [0, -30])
+})
+
+test('a road with "Own height" does not move when the land under it is painted, the land goes to the road', () => {
+  const editor = onHill()
+  editor.setRoad({ ownHeight: true })
+  const height = heightOf(roads(editor)[0].points[1])
+  paintLand(editor, [0, -30], { radius: 20, step: 10 })
+  assert.equal(baseInMiddle(editor), 0)
+  // The corner 2 m beside the middle of the road is painted higher than the road, the land there has the height of the road
+  assert.equal(cornerOf(editor, 0, -8), 20)
+  const beside = groundOf(editor.getSnapshot().map).landAt(0, -32)
+  assert.ok(height < 19 && Math.abs(beside - height) < 1e-9, `${beside} is not ${height}`)
+})
+
+test('the height field and the arrow go to -100 only with "Own height"', () => {
+  const editor = withRoad()
+  click(editor, [0, -30])
+  editor.setHeight(-3)
+  assert.equal(editor.getSnapshot().notice, 'Height must be from 0 to 100')
+  editor.dragHeight(-3)
+  editor.endDrag()
+  assert.deepEqual(roads(editor)[0].points[1], [0, -30])
+  editor.setRoad({ ownHeight: true })
+  editor.setHeight(-3)
+  assert.deepEqual(roads(editor)[0].points[1], [0, -30, -3])
+  editor.dragHeight(-200)
+  editor.endDrag()
+  assert.equal(heightOf(roads(editor)[0].points[1]), -100)
+  editor.setHeight(-101)
+  assert.equal(editor.getSnapshot().notice, 'Height must be from -100 to 100')
 })

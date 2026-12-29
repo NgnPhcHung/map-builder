@@ -4,6 +4,8 @@ import type { Bridge } from './bridges.ts'
 import { endsOf, lineOf } from './curve.ts'
 import type { Point } from './curve.ts'
 import type { EditorState } from './editor.ts'
+import { groundOf } from './ground.ts'
+import type { Ground } from './ground.ts'
 import { findItem } from './items.ts'
 import type { Found } from './items.ts'
 import type { MapFile, Road } from './map-file.ts'
@@ -47,27 +49,29 @@ export function endHandles(road: Road, pixel: number): { start: Point; end: Poin
 }
 
 /** The height of the ground, or of the road, under the thing. */
-function footOf(found: Found, { roads }: MapFile, bridges: readonly Bridge[]): number {
-  if (found.kind === 'gate') return found.value.height
-  if (found.kind !== 'hole') return 0
-  const road = roadOfHole(found.value, roads, bridges)
-  return road ? topAt(road, bridges, metresOfHole(found.value, road)(found.value.x, found.value.z)) : 0
+function footOf(found: Found, map: MapFile, bridges: readonly Bridge[], ground: Ground): number {
+  const { x, z } = found.value
+  if (found.kind === 'gate') return found.value.height + ground.landAt(x, z)
+  const road = found.kind === 'hole' ? roadOfHole(found.value, map.roads, bridges, ground) : undefined
+  return road && found.kind === 'hole' ? topAt(road, bridges, metresOfHole(found.value, road)(x, z), ground) : ground.landAt(x, z)
 }
 
 /** The handles of the one selected thing or road. None with another tool, and none while a road is drawn. `pixel` is the size of one pixel in metres. */
-export function handlesOf({ map, selection, tool, draft }: EditorState, bridges: readonly Bridge[], pixel: number): Handle[] {
+export function handlesOf({ map, selection, tool, draft }: EditorState, bridges: readonly Bridge[], pixel: number, shown?: Ground): Handle[] {
   if (tool !== 'select' || draft.length || !selection) return []
+  // Only here: while a road is drawn the state has not the map that is shown, and its ground would be calculated for nothing
+  const ground = shown ?? groundOf(map)
   if (selection.road === undefined) {
     const found = findItem(map, selection.item)
     if (!found) return []
-    const level = footOf(found, map, bridges)
+    const level = footOf(found, map, bridges, ground)
     return [{ kind: 'turn', found, level, at: turnHandle(found, pixel) }]
   }
   const road = map.roads.find(({ id }) => id === selection.road)
   if (!road || road.points.length < 2) return []
   const metres = [0, lengthOf(road)]
   return endsOf(lineOf(road.points)).map((end, i): Handle => {
-    const level = topAt(road, bridges, metres[i])
+    const level = topAt(road, bridges, metres[i], ground)
     return { kind: i ? 'end' : 'start', level, at: beyond(end, pixel) }
   })
 }

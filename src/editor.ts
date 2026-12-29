@@ -10,18 +10,21 @@ import type { Point, RoadPoint } from './curve.ts'
 import { createFreehand } from './freehand.ts'
 import { createGrassStroke } from './grass.ts'
 import type { GrassBrush } from './grass.ts'
-import { heightAt, heightOf, withHeight } from './heights.ts'
+import { groundOf } from './ground.ts'
+import { heightAt, heightOf, pointMetres, withHeight } from './heights.ts'
 import { GROUPS, SEEDS, familyOf, findItem, gateSnap, hitGate, hitHole, hitObject, hitWall, newObject, roadsAt, shapesOf, turnBack, turnOfRoad } from './items.ts'
 import type { Found } from './items.ts'
+import { LAND_STEPS, createLandStroke } from './land.ts'
+import type { LandBrush } from './land.ts'
 import { LIMITS, SURFACES, holeOnRoad } from './map-file.ts'
-import type { Gate, Grass, Hole, MapFile, MapObject, Road, Wall } from './map-file.ts'
+import type { Gate, Grass, Hole, LandCorner, MapFile, MapObject, Road, Wall } from './map-file.ts'
 import { RANDOM_RANGES, WALL_PIECES, WALL_REACH, between, nearestRoad, randomHoles, randomWall, rollBrush, rollGrass } from './random.ts'
 import { heightBeside, lengthOf, nearestOn, pointAt, roadOfHole } from './road-shape.ts'
 import { HIT, SLOP } from './view.ts'
 import { areaOf, nextStraight, otherSide, placesOf, withKind } from './walls.ts'
 
 export type Surface = Road['surface']
-export type Tool = 'select' | Surface | 'object' | 'brush' | 'row' | 'grass' | 'hole' | 'gate' | 'wall' | 'scale' | 'picture' // the last two are for the screenshot
+export type Tool = 'select' | Surface | 'object' | 'brush' | 'row' | 'grass' | 'land' | 'hole' | 'gate' | 'wall' | 'scale' | 'picture' // the last two are for the screenshot
 export type Selection = { road: string; point?: number; item?: undefined } | { item: string; road?: undefined; point?: undefined } // item: an object, hole, gate or wall
 export type ItemPatch = { turn?: number; scale?: number; asset?: string; seed?: number; width?: number }
 export type EditorState = {
@@ -37,6 +40,7 @@ export type EditorState = {
   readonly painting: Brush // what the next stroke uses: the brush, or the rolled one
   readonly grassBrush: GrassBrush // the Grass tool: what is set
   readonly grassPainting: GrassBrush // what its next stroke uses: the set one, or the rolled one
+  readonly landBrush: LandBrush // the Land tool
   readonly rowGap: number // metres between the things of a row
   readonly chosen: readonly string[] // ids of objects; never together with `selection`
   readonly draft: readonly RoadPoint[] // the road being drawn, not in the map yet
@@ -60,7 +64,7 @@ const NONE: readonly string[] = [] // nothing is chosen
 
 const clamp = (value: number) => Math.min(LIMITS.coordinate, Math.max(-LIMITS.coordinate, value))
 export const isRoadTool = (tool: Tool): tool is Surface => SURFACES.some((surface) => surface === tool)
-export const isPaintTool = (tool: Tool) => tool === 'brush' || tool === 'grass' // a circle at the mouse, painted while held
+export const isPaintTool = (tool: Tool) => tool === 'brush' || tool === 'grass' || tool === 'land' // a circle at the mouse, painted while held
 export const isPlaceTool = (tool: Tool) => tool === 'object' || tool === 'hole' || tool === 'gate' || tool === 'wall' // one click places
 export const isCardTool = (tool: Tool) => tool !== 'select' && tool !== 'scale' && tool !== 'picture' // a card of the tray is taken
 export const inside = ([x, z]: Point): Point => [clamp(x), clamp(z)]
@@ -167,7 +171,25 @@ export const emptyMap = (): MapFile => ({ version: 1, id: crypto.randomUUID(), g
 
 /** A map with no grass has no grass field, so it is saved byte for byte as a map from before the grass. */
 const withGrass = ({ grass: _, ...map }: MapFile, grass: Grass[]): MapFile => (grass.length ? { ...map, grass } : map)
+const withLand = ({ land: _, ...map }: MapFile, land: LandCorner[]): MapFile => (land.length ? { ...map, land } : map)
 const clampRadius = (radius: number) => Math.min(BRUSH_RADIUS.max, Math.max(BRUSH_RADIUS.min, radius))
+
+/** The road with the other choice of its height. Each point stays where it is; only a point below the land goes up to it. */
+function withChoice(map: MapFile, road: Road, own: boolean): Road {
+  const { ownHeight: _, ...follow } = road
+  const ground = groundOf({ ...map, roads: map.roads.map((other) => (other === road ? follow : other)) })
+  const at = pointMetres(road.points)
+  const points = road.points.map((point, i) => {
+    // What the land lifts the road by while it follows the land. In whole tenths, so there and back is exact
+    const base = Math.round(ground.baseAt(follow, at[i]) * 10)
+    const height = Math.round(heightOf(point) * 10) + (own ? base : -base)
+    return withHeight(point, Math.min(LIMITS.height * 10, Math.max(own ? -LIMITS.height * 10 : 0, height)) / 10)
+  })
+  return own ? { ...follow, points, ownHeight: true } : { ...follow, points }
+}
+
+/** The lowest height of a road point: a road that follows the land is above it. */
+export const lowestOf = (road: Road): number => (road.ownHeight ? -LIMITS.height : 0)
 
 export function createEditor(start: MapFile = emptyMap(), random: () => number = Math.random) {
   let map = start
@@ -195,7 +217,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   const off = new Set<string>() // kinds taken out of the brush mix
   let brush: Brush = { group: 'tree', kinds: kindsOf('tree'), radius: 8, density: 'normal' }
   // Grass has its own step, a row its own objects. Without all it is the object eraser.
-  let stroke: { before: MapFile; at: Point; radius: number; paint?: ReturnType<typeof createStroke>; grass?: ReturnType<typeof createGrassStroke>; row?: (to: Point, room: number) => MapObject[] } | undefined
+  let stroke: { before: MapFile; at: Point; radius: number; paint?: ReturnType<typeof createStroke>; grass?: ReturnType<typeof createGrassStroke>; row?: (to: Point, room: number) => MapObject[]; land?: ReturnType<typeof createLandStroke> } | undefined
   let rowGap = ROW_DEFAULT
   let chosen = NONE
   let grabbed: Point | undefined // the place of the press on one of the chosen objects
@@ -213,6 +235,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   const rerollGrass = () => {
     if (randomOn && tool === 'grass') rolledGrass = rollGrass(random)
   }
+  let landBrush: LandBrush = { mode: 'raise', radius: 8, step: 0.5 }
   let notice = ''
   let past: MapFile[] = []
   let future: MapFile[] = []
@@ -221,7 +244,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   let last: { at: Point; time: number; plus?: boolean } | undefined
 
   const listeners = new Set<() => void>()
-  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), rowGap, chosen, draft, extending, drawing: hand !== undefined && draft !== hand.pressed, notice, canUndo: past.length > 0 || draft.length > (extending ? 1 : 0), canRedo: future.length > 0 && !draft.length })
+  const snapshot = (): EditorState => ({ map, selection, tool, kind, holeKind, wallKind, brush, randomOn, scatterGroup, painting: painting(), grassBrush, grassPainting: grassPainting(), landBrush, rowGap, chosen, draft, extending, drawing: hand !== undefined && draft !== hand.pressed, notice, canUndo: past.length > 0 || draft.length > (extending ? 1 : 0), canRedo: future.length > 0 && !draft.length })
   let state = snapshot()
   const emit = () => {
     state = snapshot()
@@ -304,6 +327,12 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       if (!grass && text === notice) return
       notice = text
       if (grass) map = withGrass(map, grass)
+    } else if (stroke.land) {
+      const { land, full } = stroke.land(from, at)
+      const text = full ? `No more than ${LIMITS.land} land corners` : ''
+      if (!land && text === notice) return
+      notice = text
+      if (land) map = withLand(map, land)
     } else if (!stroke.paint) {
       const { radius } = stroke
       const objects = map.objects.filter((item) => ASSETS.get(item.asset)?.group !== brush.group || distanceToSegment([item.x, item.z], from, at) > radius)
@@ -322,11 +351,11 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
 
   const endStroke = () => {
     if (!stroke) return
-    const { before, grass } = stroke
+    const { before, grass, land } = stroke
     stroke = undefined
     if (map !== before) remember(before)
     if (grass) rerollGrass()
-    else reroll()
+    else if (!land) reroll()
     emit()
   }
 
@@ -381,7 +410,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   /** Where a copy of this hole goes: the first place on its road where it fits, forward and then back. */
   const holeBeside = (hole: Hole, id: string, bridges: readonly Bridge[]): Hole | undefined => {
     const size = HOLES.get(hole.asset)
-    const road = roadOfHole(hole, map.roads, bridges)
+    const ground = groundOf(map)
+    const road = roadOfHole(hole, map.roads, bridges, ground)
     const on = road && nearestOn([hole.x, hole.z], lineOf(road.points), road.width)
     if (!size || !road || !on) return
     // The copy keeps the distance from the middle line and the turn against the road
@@ -395,7 +425,7 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
         const bend = turnOf(along) - turnOf(on.along)
         const next = { ...hole, id, x: at[0] - along[1] * across, z: at[1] + along[0] * across, turn: hole.turn + Math.atan2(Math.sin(bend), Math.cos(bend)) }
         const free = map.holes.every((other) => distance([other.x, other.z], [next.x, next.z]) >= (size.length + (HOLES.get(other.asset)?.length ?? 0)) / 2)
-        if (free && within(next) && roadOfHole(next, map.roads, bridges) === road) return next
+        if (free && within(next) && roadOfHole(next, map.roads, bridges, ground) === road) return next
       }
     }
   }
@@ -480,10 +510,11 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
   const holeGround = (at: Point, seen: Selection | null | undefined, bridges: readonly Bridge[]) => {
     // Only a road under the click and as high as the seen one there takes a hole: the seen one, or one it joins in a junction
     const seenRoad = map.roads.find(({ id }) => id === seen?.road)
-    const level = seenRoad && heightBeside(seenRoad, bridges, at)
-    const roads = seen === undefined ? map.roads : roadsAt(map.roads, at).filter((road) => level !== undefined && Math.abs(heightBeside(road, bridges, at) - level) <= UNEVEN).reverse() // back to the order of the map, for roadsAt
+    const ground = groundOf(map)
+    const level = seenRoad && heightBeside(seenRoad, bridges, at, ground)
+    const roads = seen === undefined ? map.roads : roadsAt(map.roads, at).filter((road) => level !== undefined && Math.abs(heightBeside(road, bridges, at, ground) - level) <= UNEVEN).reverse() // back to the order of the map, for roadsAt
     const belongs = (hole: Hole, of: readonly Road[]) => {
-      const road = roadOfHole(hole, map.roads, bridges)
+      const road = roadOfHole(hole, map.roads, bridges, ground)
       return road !== undefined && of.includes(road)
     }
     return { roads, belongs, off: seen === undefined ? HOLE_OFF : HOLE_UNDER }
@@ -749,6 +780,14 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       grassBrush = { kind, radius: clampRadius(radius) }
       emit()
     },
+    setLand: (patch: Partial<LandBrush>) => {
+      endDrag()
+      const { mode = landBrush.mode, radius = landBrush.radius, step = landBrush.step } = patch
+      if (!Number.isFinite(radius) || !Number.isFinite(step)) return
+      const inLimits = Math.min(LAND_STEPS.max, Math.max(LAND_STEPS.min, step))
+      landBrush = { mode, radius: clampRadius(radius), step: Math.round(inLimits * 10) / 10 }
+      emit()
+    },
     setRandom: (next: boolean) => {
       endDrag()
       randomOn = next
@@ -835,6 +874,13 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       if (tool === 'brush') {
         notice = ''
         stroke = { before: map, at, radius: painting().radius, paint: erase ? undefined : createStroke(map, painting(), random) }
+        paintTo(at)
+        emit()
+        return 'stroke'
+      }
+      if (tool === 'land') {
+        notice = ''
+        stroke = { before: map, at, radius: landBrush.radius, land: createLandStroke(map, landBrush) }
         paintTo(at)
         emit()
         return 'stroke'
@@ -929,9 +975,10 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       const { road: id, point } = drag.selection
       if (id === undefined || point === undefined) return
       const road = map.roads.find((item) => item.id === id)
-      const next = Math.round(Math.min(Math.max(height, 0), LIMITS.height) * 10) / 10
+      if (!road) return
+      const next = Math.round(Math.min(Math.max(height, lowestOf(road)), LIMITS.height) * 10) / 10
       // The same height keeps the same map, so that nothing is built again
-      if (!road || next === heightOf(road.points[point])) return
+      if (next === heightOf(road.points[point])) return
       notice = ''
       map = { ...map, roads: withRoad(id, { points: road.points.with(point, withHeight(road.points[point], next)) }) }
       emit()
@@ -1007,15 +1054,17 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       emit()
     },
 
-    /** Changes the surface or width of the selected road. */
-    setRoad: (patch: { surface?: Surface; width?: number }) => {
+    /** Changes the surface, width or height choice of the selected road: one undo step. */
+    setRoad: (patch: { surface?: Surface; width?: number; ownHeight?: boolean }) => {
       endDrag()
       const road = selectedRoad()
       if (!road) return
-      const { surface = road.surface, width = road.width } = patch
+      const own = road.ownHeight === true
+      const { surface = road.surface, width = road.width, ownHeight = own } = patch
       notice = width > 0 && width <= LIMITS.width ? '' : `Width must be above 0 and ${LIMITS.width} or less`
-      if (notice || (surface === road.surface && width === road.width)) return emit()
-      change({ roads: withRoad(road.id, { surface, width }) })
+      if (notice || (surface === road.surface && width === road.width && ownHeight === own)) return emit()
+      const next = ownHeight === own ? road : withChoice(map, road, ownHeight)
+      change({ roads: map.roads.map((other) => (other === road ? { ...next, surface, width } : other)) })
       emit()
     },
 
@@ -1025,7 +1074,8 @@ export function createEditor(start: MapFile = emptyMap(), random: () => number =
       const road = selectedRoad()
       const index = selection?.point
       if (!road || index === undefined) return
-      notice = height >= 0 && height <= LIMITS.height ? '' : `Height must be from 0 to ${LIMITS.height}`
+      const lowest = lowestOf(road)
+      notice = height >= lowest && height <= LIMITS.height ? '' : `Height must be from ${lowest} to ${LIMITS.height}`
       if (notice || height === heightOf(road.points[index])) return emit()
       change({ roads: withRoad(road.id, { points: road.points.with(index, withHeight(road.points[index], height)) }) })
       emit()

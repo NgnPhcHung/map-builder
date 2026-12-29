@@ -4,6 +4,7 @@ import { ROUND } from './bridges.ts'
 import type { Bridge } from './bridges.ts'
 import { alongOf, alongSegment, distanceToBox, distanceToSegment, lineOf } from './curve.ts'
 import type { Point, RoadLine } from './curve.ts'
+import type { Ground } from './ground.ts'
 import { heightAt } from './heights.ts'
 import { holeOnRoad } from './map-file.ts'
 import type { Hole, Road } from './map-file.ts'
@@ -13,8 +14,9 @@ export type RoadMesh = { position: number[]; color: number[]; flat: number[]; ra
 export type Colour = readonly [number, number, number]
 
 type Place = { at: Point; along: Point }
-type Section = Place & { metres: number; top: number }
-type Point3 = [number, number, number] // x, y, z
+// left and right: the land at the two edges
+type Section = Place & { metres: number; top: number; left: number; right: number }
+export type Point3 = [number, number, number] // x, y, z
 
 const DECK = 1.2 // metres, the thickness of a bridge: 5 m stay free under it
 const PAINT_FROM = 3 // metres, a narrower road has no paint
@@ -98,11 +100,16 @@ export function rampHeight(at: number, { from, to, ramp, height }: Bridge): numb
   return height - (g * (ramp - d) ** 2) / (2 * ROUND)
 }
 
-/** The top of the road above the ground, with its hills and its bridges. */
-export function topAt(road: Road, bridges: readonly Bridge[], metres: number): number {
-  // A bridge stands only where the road is at height 0, so the highest of these is the road
-  return Math.max(heightAt(road.points, metres), ...bridges.filter((bridge) => bridge.road === road.id).map((bridge) => rampHeight(metres, bridge)))
+/** The height of the top of the road, with the land under it, its hills and its bridges. */
+export function topAt(road: Road, bridges: readonly Bridge[], metres: number, ground: Ground): number {
+  const top = ground.baseAt(road, metres) + heightAt(road.points, metres)
+  // A bridge stands only where the land and the road are at 0, so the highest of these is the road. Beside its ramps a road can be below 0
+  const ramps = bridges.filter((bridge) => bridge.road === road.id).map((bridge) => rampHeight(metres, bridge))
+  return Math.max(top, ...ramps.filter((height) => height > 0))
 }
+
+// Heights of the same place from two calculations can differ in the last digits
+const above = (top: number, land: number) => top - land > 1e-6
 
 /** Metres of the cross-sections: every full one, the end of the road and the ends of the flat tops. Two at almost one place are one. */
 const stationsOf = (length: number, bridges: readonly Bridge[]): number[] =>
@@ -110,7 +117,7 @@ const stationsOf = (length: number, bridges: readonly Bridge[]): number[] =>
     .sort((a, b) => a - b)
     .filter((at, i, all) => i === 0 || at - all[i - 1] > 1e-6)
 
-export function roadMesh(road: Road, bridges: readonly Bridge[], colours: { road: Colour; paint: Colour; side: Colour }): RoadMesh {
+export function roadMesh(road: Road, bridges: readonly Bridge[], colours: { road: Colour; paint: Colour; side: Colour }, ground: Ground): RoadMesh {
   const mesh: RoadMesh = { position: [], color: [], flat: [], raised: [] }
   const length = lengthOf(road)
   const half = road.width / 2
@@ -129,9 +136,16 @@ export function roadMesh(road: Road, bridges: readonly Bridge[], colours: { road
   }
   // An upright face under the line from a to b, seen from the right of that way
   const upright = (a: Point3, b: Point3, aFoot: number, bFoot: number) => face(mesh.raised, colours.side, [[a[0], aFoot, a[2]], [b[0], bFoot, b[2]], b, a])
-  // A wall across the road from the ground up to y. start: -half to face back, half to face ahead
-  const wall = (section: Section, y: number, start: number) => upright(beside(section, start, y), beside(section, -start, y), 0, 0)
-  const sectionAt = (metres: number): Section => ({ metres, top: topAt(road, own, metres), ...pointAt(road, metres) })
+  // A wall across the road up to y. start: -half to face back, half to face ahead
+  const wall = (section: Section, y: number, start: number, aFoot: number, bFoot: number) => upright(beside(section, start, y), beside(section, -start, y), aFoot, bFoot)
+  const sectionAt = (metres: number): Section => {
+    const place = pointAt(road, metres)
+    const landAt = (across: number) => {
+      const [x, , z] = beside(place, across, 0)
+      return ground.landAt(x, z)
+    }
+    return { metres, top: topAt(road, own, metres, ground), left: landAt(-half), right: landAt(half), ...place }
+  }
 
   const sections = stationsOf(length, own).map(sectionAt)
 
@@ -143,7 +157,7 @@ export function roadMesh(road: Road, bridges: readonly Bridge[], colours: { road
   for (let i = 1; i < sections.length; i++) {
     const a = sections[i - 1], b = sections[i]
     const middle = (a.metres + b.metres) / 2
-    const raised = a.top > 0 || b.top > 0
+    const raised = [a, b].some(({ top, left, right }) => top !== 0 || left !== 0 || right !== 0)
     const isDash = Math.floor(middle / DASH) % 2 === 0
     borders.slice(1).forEach((right, strip) => {
       const left = borders[strip]
@@ -152,40 +166,45 @@ export function roadMesh(road: Road, bridges: readonly Bridge[], colours: { road
     })
     if (!raised) continue
     const onDeck = own.some(({ from, to }) => middle > from && middle < to)
-    const aFoot = onDeck ? a.top - DECK : 0
-    const bFoot = onDeck ? b.top - DECK : 0
-    upright(beside(a, half, a.top), beside(b, half, b.top), aFoot, bFoot)
-    upright(beside(b, -half, b.top), beside(a, -half, a.top), bFoot, aFoot)
-    if (onDeck) face(mesh.raised, colours.side, [beside(a, -half, aFoot), beside(b, -half, bFoot), beside(b, half, bFoot), beside(a, half, aFoot)])
+    if (onDeck) {
+      upright(beside(a, half, a.top), beside(b, half, b.top), a.top - DECK, b.top - DECK)
+      upright(beside(b, -half, b.top), beside(a, -half, a.top), b.top - DECK, a.top - DECK)
+      face(mesh.raised, colours.side, [beside(a, -half, a.top - DECK), beside(b, -half, b.top - DECK), beside(b, half, b.top - DECK), beside(a, half, a.top - DECK)])
+      continue
+    }
+    // A side goes from the land at its edge up to the road, where the road is above the land
+    if (above(a.top, a.right) || above(b.top, b.right)) upright(beside(a, half, a.top), beside(b, half, b.top), Math.min(a.right, a.top), Math.min(b.right, b.top))
+    if (above(a.top, a.left) || above(b.top, b.left)) upright(beside(b, -half, b.top), beside(a, -half, a.top), Math.min(b.left, b.top), Math.min(a.left, a.top))
   }
 
   const first = sections[0], last = sections[sections.length - 1]
-  if (first.top > 0) wall(first, first.top, -half)
-  if (last.top > 0) wall(last, last.top, half)
-  // The ramps end at the free space under the deck
+  if (above(first.top, first.left) || above(first.top, first.right)) wall(first, first.top, -half, Math.min(first.left, first.top), Math.min(first.right, first.top))
+  if (above(last.top, last.left) || above(last.top, last.right)) wall(last, last.top, half, Math.min(last.right, last.top), Math.min(last.left, last.top))
+  // The ramps end at the free space under the deck; the land under a bridge is at 0
   for (const { from, to } of own) {
     const start = sectionAt(from), end = sectionAt(to)
-    wall(start, start.top - DECK, half)
-    wall(end, end.top - DECK, -half)
+    wall(start, start.top - DECK, half, 0, 0)
+    wall(end, end.top - DECK, -half, 0, 0)
   }
   return mesh
 }
 
 /** The left and the right edge of the road, `lift` above it, at the same places as the corners of its mesh. */
-export function edgesOf(road: Road, bridges: readonly Bridge[], lift: number): Point3[][] {
+export function edgesOf(road: Road, bridges: readonly Bridge[], lift: number, ground: Ground): Point3[][] {
   const length = lengthOf(road)
   const half = road.width / 2
   if (!(half > 0) || !(length > 0)) return []
   const own = bridges.filter((bridge) => bridge.road === road.id)
   const stations = stationsOf(length, own)
-  return [-half, half].map((across) => stations.map((metres) => beside(pointAt(road, metres), across, topAt(road, own, metres) + lift)))
+  return [-half, half].map((across) => stations.map((metres) => beside(pointAt(road, metres), across, topAt(road, own, metres, ground) + lift)))
 }
 
 /** The height of the road beside the place `at`. */
-export const heightBeside = (road: Road, bridges: readonly Bridge[], at: Point, line = lineOf(road.points)): number => topAt(road, bridges, nearestOn(at, line, Infinity)?.metres ?? 0)
+export const heightBeside = (road: Road, bridges: readonly Bridge[], at: Point, ground: Ground, line = lineOf(road.points)): number =>
+  topAt(road, bridges, nearestOn(at, line, Infinity)?.metres ?? 0, ground)
 
 /** The road that a hole lies on: the highest one that it is fully on. */
-export function roadOfHole(hole: Hole, roads: readonly Road[], bridges: readonly Bridge[]): Road | undefined {
+export function roadOfHole(hole: Hole, roads: readonly Road[], bridges: readonly Bridge[], ground: Ground): Road | undefined {
   const size = HOLES.get(hole.asset)
   if (!size) return
   let highest: { road: Road; top: number } | undefined
@@ -194,7 +213,7 @@ export function roadOfHole(hole: Hole, roads: readonly Road[], bridges: readonly
     if (!(lengthOf(road) > 0)) continue
     const line = lineOf(road.points)
     if (!holeOnRoad(hole, size, [{ half: road.width / 2, line }])) continue
-    const top = heightBeside(road, bridges, [hole.x, hole.z], line)
+    const top = heightBeside(road, bridges, [hole.x, hole.z], ground, line)
     // At the same height the later road wins: it is drawn over the earlier one
     if (!highest || top >= highest.top) highest = { road, top }
   }

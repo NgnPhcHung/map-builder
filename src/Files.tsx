@@ -25,7 +25,7 @@ export function Files({ editor, find, show, saved, off, notice }: { editor: Edit
     setMessage('')
     setSaving(true)
     try {
-      const { bridges } = await find(map.roads)
+      const { bridges } = await find(map)
       const { text, problems } = exportMap(map, bridges)
       // The list is about the map on the screen
       if (editor.getSnapshot().map === map) show(problems)

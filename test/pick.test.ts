@@ -17,7 +17,7 @@ const mapOf = (patch: Partial<MapFile> = {}): MapFile => ({ version: 1, id: 'tes
 const road = (id: string, points: Road['points'], patch: Partial<Road> = {}): Road => ({ id, surface: 'asphalt', width: 10.6, points, ...patch })
 const rock = (id: string, x: number, z: number) => ({ id, asset: 'Rock_Single_A', x, z, turn: 0, scale: 1, seed: 0 })
 const pothole = (id: string, x: number, z: number) => ({ id, asset: 'Road_Pothole', x, z, turn: 0 })
-const build = (map: MapFile) => buildScene(map, bridgesOf(map.roads).bridges, models)
+const build = (map: MapFile) => buildScene(map, bridgesOf(map).bridges, models)
 
 type Xyz = [number, number, number]
 const from = (eye: Xyz, to: Xyz) => new Raycaster(new Vector3(...eye), new Vector3(...to).sub(new Vector3(...eye)).normalize())
@@ -53,7 +53,7 @@ test('a ray to a raised road finds its place on the map', () => {
 
 test('the lower road under a bridge, from the side; the upper road from above', () => {
   const roads = [road('low', [[-200, 0], [200, 0]]), road('high', [[0, -200], [0, 200]])]
-  assert.equal(bridgesOf(roads).bridges[0].road, 'high')
+  assert.equal(bridgesOf({ roads: roads, gates: [] }).bridges[0].road, 'high')
   // Partly under the deck, so it stays on the lower road
   const scene = build(mapOf({ roads, holes: [pothole('h', 5.2, 0)] }))
   const hit = seenAt(scene, from([30, 2, 1], [2, 0, 1]))
@@ -137,7 +137,7 @@ test('after an update the ray finds the thing at its new place and not at the ol
   const all = [{ item: 'g:1' }, { item: 'o' }, { item: 'h' }, { road: 'r' }]
   const none = [undefined, undefined, undefined, undefined]
   assert.deepEqual(look(0, 10, -10, 0, 0), all)
-  scene.update(after, bridgesOf(after.roads).bridges)
+  scene.update(after, bridgesOf(after).bridges)
   assert.deepEqual(look(20, 10, -30, -30, -30), all)
   assert.deepEqual(look(0, 10, -10, 0, 0), none)
 })

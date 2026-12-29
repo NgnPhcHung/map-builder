@@ -1,19 +1,22 @@
 import { ASSETS, GRASS, GRASS_SIZE, HOLES, WALL_KINDS } from './assets.ts'
 import { alongOf, distanceToBox, distanceToRoad, distanceToSegment, endsOf, lineOf } from './curve.ts'
 import type { Box, Point, RoadLine, RoadPoint } from './curve.ts'
-import { heightAt, heightOf, percentOf, takeOffOf, withHeight } from './heights.ts'
+import { groundOf, LAND_STEP } from './ground.ts'
+import type { Ground } from './ground.ts'
+import { climbOf, heightAt, heightOf, percentOf, takeOffOf, withHeight } from './heights.ts'
 import { areaOf, boxInArea, circleInArea, distanceToShape, piecesOf, placesOf, roadInArea } from './walls.ts'
 import type { Area } from './walls.ts'
 
 export type Gate = { id: string; x: number; z: number; height: number; turn: number; width: number }
 export const SURFACES = ['asphalt', 'dirt', 'sand', 'wet'] as const
-export type Road = { id: string; surface: (typeof SURFACES)[number]; width: number; points: RoadPoint[] }
+export type Road = { id: string; surface: (typeof SURFACES)[number]; width: number; points: RoadPoint[]; ownHeight?: true } // no ownHeight: the road follows the land
 export type MapObject = { id: string; asset: string; x: number; z: number; turn: number; scale: number; seed: number }
 export type Wall = { id: string; asset: string; x: number; z: number; turn: number; pieces: string[] } // x, z, turn: the start of the first piece
 export type Hole = { id: string; asset: string; x: number; z: number; turn: number }
 export type GrassSquare = [column: number, row: number, turn: number] // turn: quarter turns, 0 to 3
 export type Grass = { asset: string; plates: GrassSquare[] }
-export type MapFile = { version: 1; id: string; gates: Gate[]; roads: Road[]; objects: MapObject[]; walls: Wall[]; holes: Hole[]; grass?: Grass[] } // no grass: no field
+export type LandCorner = [column: number, row: number, height: number] // on the grid of LAND_STEP
+export type MapFile = { version: 1; id: string; gates: Gate[]; roads: Road[]; objects: MapObject[]; walls: Wall[]; holes: Hole[]; grass?: Grass[]; land?: LandCorner[] } // no grass, no land: no field
 
 export type Problem = { level: 'error' | 'warning'; id?: string; message: string }
 
@@ -25,6 +28,7 @@ export const LIMITS = {
   walls: 200,
   holes: 1000,
   grass: 20000, // squares of all plate names
+  land: 100000, // corners
   roadPoints: 500, // in one road
   allPoints: 5000, // in all roads
   length: 50000, // metres, all straight lines between points of all roads
@@ -32,7 +36,7 @@ export const LIMITS = {
   allPieces: 2000, // in all walls
   coordinate: 2000, // metres from 0
   width: 50,
-  height: 100, // of a road point
+  height: 100, // of a road point; up and down for land and for a road with "Own height"
 }
 
 export const HOUSE: Box = { minX: 0.95, maxX: 15.05, minZ: 13.2, maxZ: 29.5 }
@@ -97,26 +101,26 @@ function list<T>(max: number, one: (value: unknown, at: string, report: Report) 
   }
 }
 
-function roadHeight(value: unknown, at: string, report: Report) {
-  const read = number(value, at, report)
-  if (read === undefined || (read >= 0 && read <= LIMITS.height)) return read
-  report(`${at} must be from 0 to ${LIMITS.height}`)
+// min: 0 for a road that follows the land, whose heights are above it
+function point(min: number) {
+  return (value: unknown, at: string, report: Report): RoadPoint | undefined => {
+    if (!Array.isArray(value) || value.length < 2 || value.length > 3) return void report(`${at} must be [x, z] or [x, z, height]`)
+    const x = coordinate(value[0], `${at}[0]`, report)
+    const z = coordinate(value[1], `${at}[1]`, report)
+    let height = value.length === 3 ? number(value[2], `${at}[2]`, report) : 0
+    if (height !== undefined && (height < min || height > LIMITS.height)) height = void report(`${at}[2] must be from ${min} to ${LIMITS.height}`)
+    return x === undefined || z === undefined || height === undefined ? undefined : withHeight([x, z], height)
+  }
 }
 
-function point(value: unknown, at: string, report: Report): RoadPoint | undefined {
-  if (!Array.isArray(value) || value.length < 2 || value.length > 3) return void report(`${at} must be [x, z] or [x, z, height]`)
-  const x = coordinate(value[0], `${at}[0]`, report)
-  const z = coordinate(value[1], `${at}[1]`, report)
-  const height = value.length === 3 ? roadHeight(value[2], `${at}[2]`, report) : 0
-  return x === undefined || z === undefined || height === undefined ? undefined : withHeight([x, z], height)
-}
-
-const pointList = list(LIMITS.roadPoints, point)
 const isPoints = (value: unknown): value is RoadPoint[] => Array.isArray(value) && value.every((p) => Array.isArray(p) && (p.length === 2 || p.length === 3) && p.every((n) => typeof n === 'number'))
 // The array of the input, not a copy: lineOf keeps one curve for each array. Only a written height 0 needs a new one.
-const points = (value: unknown, at: string, report: Report) => {
-  const read = pointList(value, at, report)
-  return read && isPoints(value) && !value.some((p) => p[2] === 0) ? value : read
+function points(min: number) {
+  const pointList = list(LIMITS.roadPoints, point(min))
+  return (value: unknown, at: string, report: Report) => {
+    const read = pointList(value, at, report)
+    return read && isPoints(value) && !value.some((p) => p[2] === 0) ? value : read
+  }
 }
 
 const gate = record<Gate>({ id: text, x: coordinate, z: coordinate, height: number, turn: number, width: number }, (read) => {
@@ -125,11 +129,21 @@ const gate = record<Gate>({ id: text, x: coordinate, z: coordinate, height: numb
   return { id, x, z, height, turn, width }
 })
 
-const road = record<Road>({ id: text, surface, width: number, points }, (read) => {
-  const id = read('id'), kind = read('surface'), width = read('width'), line = read('points')
+const ownHeight = (value: unknown, at: string, report: Report) => (value === true || value === undefined ? value : void report(`${at} must be true`))
+
+const roadFrom = (min: number) => record<Road>({ id: text, surface, width: number, points: points(min), ownHeight }, (read) => {
+  const id = read('id'), kind = read('surface'), width = read('width'), line = read('points'), own = read('ownHeight')
   if (id === undefined || kind === undefined || width === undefined || line === undefined) return
-  return { id, surface: kind, width, points: line }
+  return { id, surface: kind, width, points: line, ...(own && { ownHeight: own }) }
 })
+
+const followRoad = roadFrom(0)
+const ownRoad = roadFrom(-LIMITS.height)
+
+function road(value: unknown, at: string, report: Report) {
+  const read = isRecord(value) && value.ownHeight === true ? ownRoad : followRoad
+  return read(isRecord(value) ? { ownHeight: undefined, ...value } : value, at, report)
+}
 
 const object = record<MapObject>({ id: text, asset: text, x: coordinate, z: coordinate, turn: number, scale: number, seed: number }, (read) => {
   const id = read('id'), asset = read('asset'), x = read('x'), z = read('z'), turn = read('turn'), scale = read('scale'), seed = read('seed')
@@ -164,6 +178,20 @@ function squares(value: unknown, at: string, report: Report): GrassSquare[] | un
   return value
 }
 
+const isCorner = (value: unknown): value is LandCorner => Array.isArray(value) && value.length === 3 && Number.isInteger(value[0]) && Number.isInteger(value[1]) && Number.isFinite(value[2])
+
+function land(value: unknown, at: string, report: Report): LandCorner[] | undefined {
+  if (!Array.isArray(value)) return void report(`${at} must be a list`)
+  if (value.length > LIMITS.land) return void report(`${at} has more than ${LIMITS.land} items`)
+  if (!value.every(isCorner)) return void report(`${at}: a corner must be [column, row, height], column and row whole numbers`)
+  if (value.some(([column, row]) => Math.max(Math.abs(column), Math.abs(row)) * LAND_STEP > LIMITS.coordinate)) return void report(`${at}: a corner is more than ${LIMITS.coordinate} m from 0`)
+  if (value.some(([, , height]) => height === 0)) return void report(`${at}: a corner at height 0 must be left out`)
+  if (value.some(([, , height]) => Math.abs(height) > LIMITS.height)) return void report(`${at}: a height must be from -${LIMITS.height} to ${LIMITS.height}`)
+  if (value.some(([, , height]) => Math.round(height * 10) / 10 !== height)) return void report(`${at}: a height must be in steps of 0.1`)
+  if (new Set(value.map(([column, row]) => `${column} ${row}`)).size < value.length) return void report(`${at}: a corner is there twice`)
+  return value
+}
+
 function grassName(value: unknown, at: string, report: Report) {
   const read = text(value, at, report)
   if (read === undefined || GRASS.has(read)) return read
@@ -186,11 +214,12 @@ const mapFile = record<MapFile>(
     walls: list(LIMITS.walls, wall),
     holes: list(LIMITS.holes, hole),
     grass: list(GRASS.size, grass),
+    land,
   },
   (read) => {
-    const version = read('version'), id = read('id'), gates = read('gates'), roads = read('roads'), objects = read('objects'), walls = read('walls'), holes = read('holes'), grass = read('grass')
-    if (version === undefined || id === undefined || gates === undefined || roads === undefined || objects === undefined || walls === undefined || holes === undefined || grass === undefined) return
-    return { version, id, gates, roads, objects, walls, holes, ...(grass.some(({ plates }) => plates.length) && { grass }) }
+    const version = read('version'), id = read('id'), gates = read('gates'), roads = read('roads'), objects = read('objects'), walls = read('walls'), holes = read('holes'), grass = read('grass'), land = read('land')
+    if (version === undefined || id === undefined || gates === undefined || roads === undefined || objects === undefined || walls === undefined || holes === undefined || grass === undefined || land === undefined) return
+    return { version, id, gates, roads, objects, walls, holes, ...(grass.some(({ plates }) => plates.length) && { grass }), ...(land.length > 0 && { land }) }
   },
   // Calculated from the roads again, so the ones in a file are not read
   ['bridges'],
@@ -231,13 +260,26 @@ function roadAtGarage<T extends { half: number; line: RoadLine }>(roads: readonl
   return nearest
 }
 
+/** The steepness and the jumps of a road on hills, from its whole height at every metre. Nothing for a road that the land does not lift: its own heights are exact. */
+export function climbOnLand(road: Road, line: RoadLine, ground: Ground) {
+  if (ground.isFlat) return
+  const length = alongOf(line.samples).at(-1) ?? 0
+  const at = Array.from({ length: Math.ceil(length) + 1 }, (_, i) => Math.min(i, length))
+  const base = at.map((metres) => ground.baseAt(road, metres))
+  if (base.every((height) => Math.abs(height) <= 1e-9)) return
+  return climbOf(base.map((height, i) => height + heightAt(road.points, at[i])), at)
+}
+
+// Many roads on top of each other make thousands of pairs, more warnings help nobody
+const MOST_STEPS = 100
+
 /** Checks parsed JSON. Without a map the shape is wrong. */
 export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } {
   const problems: Problem[] = []
   const error: Report = (message, id) => problems.push({ level: 'error', id, message })
   const warn: Report = (message, id) => problems.push({ level: 'warning', id, message })
-  // A file without grass has no grass field
-  const map = mapFile(isRecord(value) ? { grass: [], ...value } : value, '', error)
+  // A file without grass or land has no such field
+  const map = mapFile(isRecord(value) ? { grass: [], land: [], ...value } : value, '', error)
   if (!map) return { problems }
 
   let count = 0
@@ -265,27 +307,43 @@ export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } 
     if (points.some(([x, z], i) => i > 0 && x === points[i - 1][0] && z === points[i - 1][1])) error('two points next to each other are the same', id)
   }
 
-  const roads: { id: string; half: number; line: RoadLine; points: RoadPoint[] }[] = []
-  for (const { id, surface, width, points } of map.roads) {
+  const roads: { id: string; half: number; line: RoadLine; points: RoadPoint[]; surface: Road['surface']; road: Road }[] = []
+  for (const road of map.roads) {
+    const { id, surface, width, points } = road
     if (width <= 0) error('width must be above 0', id)
     else if (width > LIMITS.width) error(`width must be ${LIMITS.width} or less`, id)
     const own = points.filter(([x, z], i) => i === 0 || x !== points[i - 1][0] || z !== points[i - 1][1])
     if (own.length < 2) continue
     const kept = own.length === points.length ? points : own
-    roads.push({ id, half: width > 0 ? Math.min(width, LIMITS.width) / 2 : 0, line: lineOf(kept), points: kept })
-    const steepest = percentOf(kept)
-    if (steepest > MAX_SLOPE[surface]) warn(`the steepest place is ${steepest} %, more than ${MAX_SLOPE[surface]} % for ${surface}`, id)
-    const takeOff = takeOffOf(kept)
+    const half = width > 0 ? Math.min(width, LIMITS.width) / 2 : 0
+    roads.push({ id, half, line: lineOf(kept), points: kept, surface, road: { ...road, width: 2 * half, points: kept } })
+  }
+
+  // The land with the roads that can be read
+  const ground = groundOf({ roads: roads.map(({ road }) => road), gates: map.gates, land: map.land })
+  for (const { id, surface, line, points, road } of roads) {
+    const { percent, takeOff } = climbOnLand(road, line, ground) ?? { percent: percentOf(points), takeOff: takeOffOf(points) }
+    if (percent > MAX_SLOPE[surface]) warn(`the steepest place is ${percent} %, more than ${MAX_SLOPE[surface]} % for ${surface}`, id)
     if (takeOff < TOP_SPEED) warn(`at a hill top the bike leaves the ground from ${Math.floor(takeOff)} km/h`, id)
   }
 
   if (map.gates.length === 2) {
-    const ends = roads.flatMap(({ id, line, points }) => endsOf(line).map((end, i) => ({ ...end, road: id, height: heightOf(points[i === 0 ? 0 : points.length - 1]) })))
-    map.gates.forEach(({ id, x, z, turn }, i) => {
+    // base: what the land lifts the road by at that end. Infinity is its length
+    const ends = roads.flatMap(({ id, line, points, road }) => endsOf(line).map((end, i) => (
+      { ...end, road: id, base: ground.baseAt(road, i === 0 ? 0 : Infinity), point: heightOf(points[i === 0 ? 0 : points.length - 1]) })))
+    map.gates.forEach(({ id, x, z, turn, width }, i) => {
       const near = ends.filter(({ at }) => Math.hypot(at[0] - x, at[1] - z) <= AT_END)
       // cos below 0: more than 90 degrees away, also for turns outside -PI to PI
       if (near.length && near.every((end) => Math.cos(turn - (i === 0 ? end.into : end.out)) < -1e-9)) error(`gate ${i + 1} must point ${i === 0 ? 'into' : 'out of'} the road`, id)
-      for (const end of near) if (end.height) warn(`road ${end.road} is at ${end.height} m at gate ${i + 1}, set the height of its end to 0`, end.road)
+      for (const { road, base, point } of near) {
+        const height = base ? Math.round((base + point) * 100) / 100 : point
+        if (height) warn(`road ${road} is at ${height} m at gate ${i + 1}, ${base ? 'it must be 0 there' : 'set the height of its end to 0'}`, road)
+      }
+      // The middle and both ends of the gate, which stands across the road
+      const half = Math.min(Math.max(width, 0), LIMITS.width) / 2
+      const under = [0, half, -half].map((side) => ground.landAt(x + side * Math.sin(turn), z + side * Math.cos(turn)))
+      const land = Math.round(under.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a)) * 100) / 100
+      if (land) warn(`gate ${i + 1} is on land at ${land} m, the land must be 0 there`, id)
     })
   }
 
@@ -350,11 +408,17 @@ export function readMap(value: unknown): { map?: MapFile; problems: Problem[] } 
     const nearest = roadAtGarage(roads)
     if (nearest) {
       const { road, sample } = nearest
-      const height = heightAt(road.points, alongOf(road.line.samples)[sample])
+      const at = alongOf(road.line.samples)[sample]
+      const height = ground.baseAt(road.road, at) + heightAt(road.points, at)
       // The small extra: a road at exactly 0.1 m can come out a hair above it
-      if (height > 0.1 + 1e-9) warn(`the road at the garage is at ${Math.round(height * 10) / 10} m, it must be 0 there`, road.id)
+      if (Math.abs(height) > 0.1 + 1e-9) warn(`the road at the garage is at ${Math.round(height * 10) / 10} m, it must be 0 there`, road.id)
     }
     if (!hasFreeWay(roads, solids, walls.map(({ area }) => area))) problems.push({ level: 'warning', message: 'no free way from the keep-free zone to a road' })
+  }
+
+  for (const { roads: [first, second], heights } of ground.steps.slice(0, MOST_STEPS)) {
+    const [a, b] = heights.map((height) => Math.round(height * 10) / 10)
+    warn(`road ${first} is at ${a} m and road ${second} at ${b} m beside each other, the land has a step between them`, first)
   }
 
   return { map, problems }

@@ -1,7 +1,11 @@
-import { alongOf, alongSegment, distanceToBox, distanceToSegment, lineOf } from './curve.ts'
-import type { Box, Point, RoadLine, RoadPoint } from './curve.ts'
+import { distanceToBox, distanceToSegment } from './curve.ts'
+import type { Point, RoadPoint } from './curve.ts'
 import { heightAt, raisedOf } from './heights.ts'
-import type { Road } from './map-file.ts'
+import type { MapFile, Road } from './map-file.ts'
+import { groundOf } from './ground.ts'
+import type { Ground } from './ground.ts'
+import { gap, measureLine, meetings, perPair, placesOf, pointAt } from './meetings.ts'
+import type { Measured as Line, Span } from './meetings.ts'
 
 export type Bridge = { road: string; from: number; to: number; ramp: number; height: number }
 
@@ -11,90 +15,54 @@ export const ROUND = 32 // metres, the rounding at the foot and at the top
 
 const RAMP = HEIGHT / SLOPE + ROUND
 const STEP = 0.5 // metres, the shortest step of a walk along a road
-const PIECE = 8 // segments in one small box
-const GROUP = 32 // chunks in one large box, for roads of many kilometres
 const BESIDE = 0.1 // metres, a short way to one side of a place
 export const UNEVEN = 0.1 // metres, two roads that meet may differ by this much in height
 const MOST = 100 // places with different heights: more warnings help nobody, and the work grows with their square
 
 type Warning = { id: string; message: string }
 
-// from and to are sample numbers
-type Span = Box & { from: number; to: number }
-
-type Chunk = Span & { pieces: Span[] }
-
-// along: metres from the first point to each sample
-type Index = { along: number[]; chunks: Chunk[]; groups: (Box & { chunks: Chunk[] })[] }
-
-// raised: the parts with a height above 0, in metres along the road
-type Measured = Index & { id: string; asphalt: boolean; half: number; line: RoadLine; length: number; points: RoadPoint[]; raised: { from: number; to: number }[] }
+// raised: the parts with a point height that is not 0, in metres along the road. source: the road of the map, for the land under it
+type Measured = Line & { id: string; asphalt: boolean; points: RoadPoint[]; source: Road; raised: { from: number; to: number }[] }
 
 // from and to: metres along the road
 type Part = { road: Measured; from: number; to: number }
 
 type Top = { from: number; to: number; under: string }
 
-// i and j are the segments that meet; at and there are metres along the two roads
-type Meeting = { at: number; there: number; i: number; j: number }
-
 // The small addition keeps 129.3999999 at 129.4
 const down = (metres: number) => Math.floor(metres * 100 + 1e-4) / 100
 const up = (metres: number) => Math.ceil(metres * 100 - 1e-4) / 100
 
-const boxOf = (points: Point[]): Box => ({
-  minX: Math.min(...points.map(([x]) => x)),
-  maxX: Math.max(...points.map(([x]) => x)),
-  minZ: Math.min(...points.map(([, z]) => z)),
-  maxZ: Math.max(...points.map(([, z]) => z)),
-})
-
-const gap = (a: Box, b: Box) => Math.hypot(Math.max(a.minX - b.maxX, b.minX - a.maxX, 0), Math.max(a.minZ - b.maxZ, b.minZ - a.maxZ, 0))
-
-const indexes = new WeakMap<RoadLine, Index>()
-
-/** The lengths and the small boxes of a road, calculated once for each line. */
-function indexOf(line: RoadLine): Index {
-  const known = indexes.get(line)
-  if (known) return known
-  const { samples } = line
-  const along = alongOf(samples)
-  const chunks = line.chunks.map((chunk) => ({
-    ...chunk,
-    pieces: Array.from({ length: Math.ceil((chunk.to - chunk.from) / PIECE) }, (_, k) => {
-      const from = chunk.from + k * PIECE
-      const to = Math.min(from + PIECE, chunk.to)
-      return { ...boxOf(samples.slice(from, to + 1)), from, to }
-    }),
-  }))
-  const groups = Array.from({ length: Math.ceil(chunks.length / GROUP) }, (_, k) => {
-    const part = chunks.slice(k * GROUP, (k + 1) * GROUP)
-    return { ...boxOf(part.flatMap(({ minX, maxX, minZ, maxZ }): Point[] => [[minX, minZ], [maxX, maxZ]])), chunks: part }
-  })
-  const index = { along, chunks, groups }
-  indexes.set(line, index)
-  return index
+function measure(source: Road): Measured {
+  const { id, surface, width, points } = source
+  return { ...measureLine(points, width), id, asphalt: surface === 'asphalt', points, source, raised: raisedOf(points) }
 }
 
-function measure({ id, surface, width, points }: Road): Measured {
-  const line = lineOf(points)
-  const index = indexOf(line)
-  return { ...index, id, asphalt: surface === 'asphalt', half: width > 0 ? width / 2 : 0, line, length: index.along[index.along.length - 1], points, raised: raisedOf(points) }
-}
+// Sums of zeros and of equal heights can be a hair off
+const isZero = (height: number) => Math.abs(height) <= 1e-9
 
-/** The place `at` metres along the road. */
-function pointAt({ line: { samples }, along }: Measured, at: number): Point {
-  let low = 0
-  let high = along.length - 2
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2)
-    if (along[middle] <= at) low = middle
-    else high = middle - 1
+/** Whether the land is not at 0 under the middle line or an edge of the road, somewhere from `from` to `to`: looked at every metre. */
+function onLand(road: Measured, from: number, to: number, ground: Ground): boolean {
+  for (let at = from; ; at = Math.min(at + 1, to)) {
+    const [x, z] = pointAt(road, at), [ax, az] = pointAt(road, at - BESIDE), [bx, bz] = pointAt(road, at + BESIDE)
+    const out = road.half / (Math.hypot(bx - ax, bz - az) || 1)
+    const dx = (az - bz) * out, dz = (bx - ax) * out
+    if (!isZero(ground.landAt(x, z)) || !isZero(ground.landAt(x + dx, z + dz)) || !isZero(ground.landAt(x - dx, z - dz))) return true
+    if (at === to) return false
   }
-  const part = along[low + 1] - along[low]
-  const t = part > 0 ? Math.min(Math.max((at - along[low]) / part, 0), 1) : 0
-  const [ax, az] = samples[low], [bx, bz] = samples[low + 1]
-  return [ax + t * (bx - ax), az + t * (bz - az)]
+}
+
+/** The parts of a road that the land lifts or sinks, in metres along it: looked at every metre. */
+function liftedOf(road: Measured, ground: Ground): { from: number; to: number }[] {
+  const parts: { from: number; to: number }[] = []
+  for (let at = 0; ; at = Math.min(at + 1, road.length)) {
+    if (!isZero(ground.baseAt(road.source, at))) {
+      const last = parts.at(-1)
+      if (last && last.to >= at - 1) last.to = at + 1
+      else parts.push({ from: at - 1, to: at + 1 })
+    }
+    if (at === road.length) return parts
+  }
 }
 
 /** As distanceToRoad, but with the small boxes too: the walks along a road ask very often. */
@@ -134,42 +102,6 @@ function goesPast(road: Measured, other: Measured): ((at: number) => boolean) | 
   return last && ((at) => first.far < at && at < last.far)
 }
 
-/** Where a to b meets c to d, as a part of each. */
-function meet(a: Point, b: Point, c: Point, d: Point): [number, number] | undefined {
-  const rx = b[0] - a[0], rz = b[1] - a[1], sx = d[0] - c[0], sz = d[1] - c[1]
-  const cross = rx * sz - rz * sx
-  if (cross === 0) return
-  const t = ((c[0] - a[0]) * sz - (c[1] - a[1]) * sx) / cross
-  const u = ((c[0] - a[0]) * rz - (c[1] - a[1]) * rx) / cross
-  // A crossing at a sample can fall a hair outside both parts next to it
-  if (Math.min(t, u) >= -1e-9 && Math.max(t, u) <= 1 + 1e-9) return [t, u]
-}
-
-/** Where the two middle lines meet, in order along `upper`. */
-function meetings(upper: Measured, lower: Measured): Meeting[] {
-  const a = upper.line.samples, b = lower.line.samples
-  const found: Meeting[] = []
-  for (const mine of upper.chunks) {
-    if (gap(mine, lower.line) > 0) continue
-    for (const theirs of lower.groups.flatMap((group) => (gap(mine, group) > 0 ? [] : group.chunks))) {
-      if (gap(mine, theirs) > 0) continue
-      for (const own of mine.pieces) {
-        for (const other of theirs.pieces) {
-          if (gap(own, other) > 0) continue
-          for (let i = own.from; i < own.to; i++) {
-            for (let j = other.from; j < other.to; j++) {
-              const hit = meet(a[i], a[i + 1], b[j], b[j + 1])
-              if (hit) found.push({ at: upper.along[i] + hit[0] * (upper.along[i + 1] - upper.along[i]), there: lower.along[j] + hit[1] * (lower.along[j + 1] - lower.along[j]), i, j })
-            }
-          }
-        }
-      }
-    }
-  }
-  return found.sort((first, second) => first.at - second.at)
-}
-
-/** A road that only touches the line through a and b is on the same side of it before and after. */
 function changesSide(road: Measured, at: number, a: Point, b: Point): boolean {
   const side = ([x, z]: Point) => (b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0])
   return side(pointAt(road, at - BESIDE)) * side(pointAt(road, at + BESIDE)) < 0
@@ -209,19 +141,6 @@ function findTops(upper: Measured, lower: Measured): Top[] {
     tops.push({ from: down(topEnd(upper, lower, reach, at, 0)), to: up(done), under: lower.id })
   }
   return tops
-}
-
-// The editor checks after every change, and a change leaves most lines as they were
-/** `find`, calculated once for each two lines and widths. A line has one array of points, so its heights stay too. */
-function perPair<T>(find: (first: Measured, second: Measured) => T) {
-  const known = new WeakMap<RoadLine, WeakMap<RoadLine, { halves: [number, number]; found: T }>>()
-  return (first: Measured, second: Measured): T => {
-    let pairs = known.get(first.line)
-    if (!pairs) known.set(first.line, (pairs = new WeakMap()))
-    let pair = pairs.get(second.line)
-    if (pair?.halves[0] !== first.half || pair.halves[1] !== second.half) pairs.set(second.line, (pair = { halves: [first.half, second.half], found: find(first, second) }))
-    return pair.found
-  }
 }
 
 const topsOf = perPair(findTops)
@@ -269,7 +188,7 @@ function comesNear(a: Part, b: Part, reach: number, counts?: (at: number, start:
 const whole = (road: Measured): Part => ({ road, from: 0, to: road.length })
 
 /** Why there can be no bridge with this flat top. */
-function refusal(upper: Measured, { from, to, under }: Top, roads: Measured[], accepted: Part[]): string | undefined {
+function refusal(upper: Measured, { from, to, under }: Top, roads: Measured[], accepted: Part[], ground: Ground): string | undefined {
   if (from < RAMP || to + RAMP > upper.length) return `too short for a bridge over road ${under}: needs about ${Math.round(2 * RAMP + to - from)} m, with the crossing in the middle`
 
   const raised = { road: upper, from: from - RAMP, to: to + RAMP }
@@ -288,6 +207,9 @@ function refusal(upper: Measured, { from, to, under }: Top, roads: Measured[], a
   const high = upper.raised.some((part) => part.from < raised.to && part.to > raised.from) ||
     roads.some((other) => other !== upper && other.raised.some((part) => comesNear({ road: other, ...part }, raised, upper.half + other.half)))
   if (high) return `no bridge over road ${under}: both roads must be at height 0 there`
+  const lifted = (other: Measured) => gap(upper.line, other.line) <= upper.half + other.half &&
+    liftedOf(other, ground).some((part) => comesNear({ road: other, ...part }, raised, upper.half + other.half))
+  if (!ground.isFlat && (onLand(upper, raised.from, raised.to, ground) || roads.some((other) => other !== upper && lifted(other)))) return `no bridge over road ${under}: the land must be at 0 there`
 
   // Bridges of the same road are compared below, where its neighbouring parts do not count
   const bridged = accepted.find((other) => other.road !== upper && comesNear(raised, other, upper.half + other.road.half))
@@ -300,48 +222,20 @@ function refusal(upper: Measured, { from, to, under }: Top, roads: Measured[], a
   if (comesNear(raised, whole(upper), width, (at, start, end) => start - at > apart || at - end > apart)) return `the road comes back to its own bridge over road ${under}`
 }
 
-/** The metres along `road` of its place nearest to p, if it is within `reach`. */
-function placeNear(p: Point, { line, chunks, along }: Measured, reach: number): number | undefined {
-  if (distanceToBox(p, line) > reach) return
-  let nearest = reach
-  let place: number | undefined
-  for (const chunk of chunks) {
-    if (distanceToBox(p, chunk) > nearest) continue
-    for (let i = chunk.from; i < chunk.to; i++) {
-      const a = line.samples[i], b = line.samples[i + 1]
-      const away = distanceToSegment(p, a, b)
-      if (away > nearest) continue
-      nearest = away
-      place = along[i] + Math.min(Math.max(alongSegment(p, a, b), 0), 1) * (along[i + 1] - along[i])
-    }
-  }
-  return place
-}
-
 // Where the middle lines of two roads meet at different heights. mine: the height of the first road, theirs: of the second
 type Mismatch = { spot: Point; mine: number; theirs: number }
 
 const isNear = ([x, z]: Point, places: readonly Point[], reach: number) => places.some(([px, pz]) => Math.hypot(px - x, pz - z) <= reach)
 
-/** The places where two roads cross, or one ends on the other, at different heights. */
-function findMismatches(first: Measured, second: Measured): Mismatch[] {
+const wholeAt = (road: Measured, at: number, ground: Ground) => ground.baseAt(road.source, at) + heightAt(road.points, at)
+
+/** The places where two roads cross, or one ends on the other, at different heights. The places are kept for each pair; the heights change with the land. */
+function findMismatches(first: Measured, second: Measured, ground: Ground): Mismatch[] {
   const reach = first.half + second.half
-  if (gap(first.line, second.line) > reach) return []
-  // at: metres along the first road, there: along the second
-  const places = [
-    ...meetings(first, second),
-    ...[0, first.length].flatMap((at) => {
-      const there = placeNear(pointAt(first, at), second, second.half)
-      return there === undefined ? [] : [{ at, there }]
-    }),
-    ...[0, second.length].flatMap((there) => {
-      const at = placeNear(pointAt(second, there), first, first.half)
-      return at === undefined ? [] : [{ at, there }]
-    }),
-  ]
+  const places = placesOf(first, second)
   const found: Mismatch[] = []
   for (const { at, there } of places) {
-    const mine = heightAt(first.points, at), theirs = heightAt(second.points, there)
+    const mine = wholeAt(first, at, ground), theirs = wholeAt(second, there, ground)
     if (Math.abs(mine - theirs) <= UNEVEN + 1e-9) continue
     const spot = pointAt(first, at)
     if (found.some((other) => Math.hypot(other.spot[0] - spot[0], other.spot[1] - spot[1]) <= reach)) continue
@@ -351,11 +245,9 @@ function findMismatches(first: Measured, second: Measured): Mismatch[] {
   return found
 }
 
-const mismatchesOf = perPair(findMismatches)
-
 /** One warning for each place. `warned` holds the places that have one. */
-function uneven(first: Measured, second: Measured, warned: Point[]): Warning[] {
-  return mismatchesOf(first, second).flatMap(({ spot, mine, theirs }) => {
+function uneven(first: Measured, second: Measured, warned: Point[], ground: Ground): Warning[] {
+  return findMismatches(first, second, ground).flatMap(({ spot, mine, theirs }) => {
     if (warned.length === MOST || isNear(spot, warned, first.half + second.half)) return []
     warned.push(spot)
     const [high, low] = [{ id: first.id, height: mine }, { id: second.id, height: theirs }].toSorted((a, b) => b.height - a.height)
@@ -365,9 +257,10 @@ function uneven(first: Measured, second: Measured, warned: Point[]): Warning[] {
 }
 
 /** The bridges of the roads. A road later in the list goes over. */
-export function bridgesOf(roads: readonly Road[]): { bridges: Bridge[]; warnings: Warning[] } {
+export function bridgesOf(map: Pick<MapFile, 'roads' | 'gates' | 'land'>): { bridges: Bridge[]; warnings: Warning[] } {
+  const ground = groundOf(map)
   // A road without length is not there to cross or touch
-  const measured = roads.map(measure).filter(({ length }) => length > 0)
+  const measured = map.roads.map(measure).filter(({ length }) => length > 0)
   const bridges: Bridge[] = []
   const warnings: Warning[] = []
   const accepted: Part[] = []
@@ -375,7 +268,7 @@ export function bridgesOf(roads: readonly Road[]): { bridges: Bridge[]; warnings
     if (!upper.asphalt) return
     const tops = measured.slice(0, index).filter(({ asphalt }) => asphalt).flatMap((lower) => flatTops(upper, lower))
     for (const top of joined(tops)) {
-      const message = refusal(upper, top, measured, accepted)
+      const message = refusal(upper, top, measured, accepted, ground)
       if (message) {
         warnings.push({ id: upper.id, message })
         continue
@@ -385,10 +278,10 @@ export function bridgesOf(roads: readonly Road[]): { bridges: Bridge[]; warnings
       accepted.push({ road: upper, from: from - RAMP, to: to + RAMP })
     }
   })
-  // Two flat roads cannot differ, so a map without heights does nothing here
+  // Two roads at height 0 cannot differ, so a map without heights and land does nothing here
   const warned: Point[] = []
   measured.forEach((second, index) => {
-    for (const first of measured.slice(0, index)) if (warned.length < MOST && (first.raised.length || second.raised.length)) warnings.push(...uneven(first, second, warned))
+    for (const first of measured.slice(0, index)) if (warned.length < MOST && (!ground.isFlat || first.raised.length || second.raised.length)) warnings.push(...uneven(first, second, warned, ground))
   })
   return { bridges, warnings }
 }

@@ -4,7 +4,7 @@ import type { Editor } from './editor.ts'
 import { readMap } from './map-file.ts'
 import type { MapFile, Problem } from './map-file.ts'
 
-// The largest map within LIMITS is about 3 MB, also with line breaks
+// The largest map within LIMITS is about 4.1 MB as the editor writes it. With line breaks it can be more than 5 MB, then it is refused
 export const MAX_FILE_BYTES = 5_000_000
 
 /** A full check now. No text while there is an error; the text has only the fields of the format. */

@@ -4,9 +4,10 @@ import { test } from 'node:test'
 import type { Bridge } from '../src/bridges.ts'
 import { lineOf } from '../src/curve.ts'
 import type { RoadPoint } from '../src/curve.ts'
+import { FLAT, groundOf } from '../src/ground.ts'
 import { heightAt } from '../src/heights.ts'
-import type { Road } from '../src/map-file.ts'
-import { lengthOf, nearestOn, pointAt, rampHeight, roadMesh, roadOfHole, topAt } from '../src/road-shape.ts'
+import type { LandCorner, Road } from '../src/map-file.ts'
+import { edgesOf, heightBeside, lengthOf, nearestOn, pointAt, rampHeight, roadMesh, roadOfHole, topAt } from '../src/road-shape.ts'
 import type { RoadMesh } from '../src/road-shape.ts'
 
 const bridged: { heightTolerance: number; cases: { name: string; roads: Road[]; bridges: Bridge[]; heights: { at: number; height: number }[] }[] } =
@@ -44,9 +45,9 @@ test('the top of a road with a bridge has the shared heights', () => {
   for (const { name, roads, bridges, heights } of bridged.cases) {
     for (const each of roads) {
       if (each.id === bridges[0].road) {
-        for (const { at, height } of heights) assert.ok(Math.abs(topAt(each, bridges, at) - height) <= bridged.heightTolerance, `${name} at ${at}: ${topAt(each, bridges, at)}`)
+        for (const { at, height } of heights) assert.ok(Math.abs(topAt(each, bridges, at, FLAT) - height) <= bridged.heightTolerance, `${name} at ${at}: ${topAt(each, bridges, at, FLAT)}`)
       } else {
-        for (let at = 0; at <= lengthOf(each); at++) assert.equal(topAt(each, bridges, at), 0, `${name}, ${each.id} at ${at}`)
+        for (let at = 0; at <= lengthOf(each); at++) assert.equal(topAt(each, bridges, at, FLAT), 0, `${name}, ${each.id} at ${at}`)
       }
     }
   }
@@ -54,7 +55,7 @@ test('the top of a road with a bridge has the shared heights', () => {
 
 test('a hill has the height of heightAt', () => {
   for (const { name, points, heights } of hilly.roads) {
-    for (const { at } of heights) assert.equal(topAt(road(name, points), [], at), heightAt(points, at), `${name} at ${at}`)
+    for (const { at } of heights) assert.equal(topAt(road(name, points), [], at, FLAT), heightAt(points, at), `${name} at ${at}`)
   }
 })
 
@@ -64,7 +65,7 @@ test('the ramp is 0 at its foot, right at 32 m, full at the top', () => {
 })
 
 test('the band is as wide as asked and lies on the road', () => {
-  const mesh = roadMesh(straight, [], colours)
+  const mesh = roadMesh(straight, [], colours, FLAT)
   const corners = cornersOf(mesh)
   near([Math.min(...corners.map(({ z }) => z)), Math.max(...corners.map(({ z }) => z))], [-5.3, 5.3])
   near([Math.min(...corners.map(({ x }) => x)), Math.max(...corners.map(({ x }) => x))], [0, 60])
@@ -76,13 +77,13 @@ test('the band is as wide as asked and lies on the road', () => {
 
 test('the band of a hill has the height of the road at every section', () => {
   const hill = road('h', [[0, 0], [50, 0, 4], [100, 0]])
-  const edge = allOf(roadMesh(hill, [], colours)).filter(isTop).flat().filter(({ z }) => close(z, 5.3))
+  const edge = allOf(roadMesh(hill, [], colours, FLAT)).filter(isTop).flat().filter(({ z }) => close(z, 5.3))
   assert.ok(edge.length > 100)
-  for (const { x, y } of edge) assert.ok(close(y, topAt(hill, [], x)), `at ${x}: ${y}`)
+  for (const { x, y } of edge) assert.ok(close(y, topAt(hill, [], x, FLAT)), `at ${x}: ${y}`)
 })
 
 test('paint: edge lines and dashes only on asphalt', () => {
-  const paint = allOf(roadMesh(straight, [], colours)).filter((triangle) => triangle[0].kind === 'paint')
+  const paint = allOf(roadMesh(straight, [], colours, FLAT)).filter((triangle) => triangle[0].kind === 'paint')
   const middle = paint.filter((triangle) => triangle.every(({ z }) => close(Math.abs(z), 0.075)))
   const sides = paint.filter((triangle) => triangle.every(({ z }) => close(Math.abs(z), 5.07) || close(Math.abs(z), 4.93)))
   assert.equal(middle.length + sides.length, paint.length)
@@ -91,20 +92,20 @@ test('paint: edge lines and dashes only on asphalt', () => {
   const dashed = new Set(middle.map((triangle) => Math.round(Math.min(...triangle.map(({ x }) => x)))))
   assert.deepEqual([...dashed], Array.from({ length: 60 }, (_, metre) => metre).filter((metre) => metre % 6 < 3))
 
-  const painted = (patch: Partial<Road>) => cornersOf(roadMesh({ ...straight, ...patch }, [], colours)).some(({ kind }) => kind === 'paint')
+  const painted = (patch: Partial<Road>) => cornersOf(roadMesh({ ...straight, ...patch }, [], colours, FLAT)).some(({ kind }) => kind === 'paint')
   assert.equal(painted({ surface: 'dirt' }), false)
   assert.equal(painted({ width: 2 }), false)
   assert.equal(painted({ width: 3 }), true)
 })
 
 test('under the deck the road is free, the ramps are closed', () => {
-  const corners = cornersOf(roadMesh(over, [deck], colours))
+  const corners = cornersOf(roadMesh(over, [deck], colours, FLAT))
   const under = corners.filter(({ x, y }) => x > deck.from + 1e-6 && x < deck.to - 1e-6 && y < deck.height - 1.2 - 1e-6)
   assert.deepEqual(under, [])
   assert.ok(corners.some(({ x, y }) => x > deck.from && x < deck.to && close(y, deck.height - 1.2)), 'no underside')
   for (const end of [deck.from, deck.to]) {
     // Only the triangles that lie across the road: the sides have corners there too
-    const wall = allOf(roadMesh(over, [deck], colours)).filter((triangle) => triangle.every(({ x }) => close(x, end))).flat()
+    const wall = allOf(roadMesh(over, [deck], colours, FLAT)).filter((triangle) => triangle.every(({ x }) => close(x, end))).flat()
     for (const [z, y] of [[-5.3, 0], [5.3, 0], [-5.3, 5], [5.3, 5]]) assert.ok(wall.some((corner) => close(corner.z, z) && close(corner.y, y)), `no wall at ${end}: ${z}, ${y}`)
   }
 })
@@ -113,8 +114,8 @@ test('the sides of ramps and hills reach the ground', () => {
   const hill = road('h', [[0, 0], [50, 0, 4], [100, 0]])
   // x = 100 is on the first ramp of the deck
   for (const [each, bridges, x] of [[over, [deck], 100], [hill, [], 50]] satisfies [Road, Bridge[], number][]) {
-    const sides = allOf(roadMesh(each, bridges, colours)).filter((triangle) => !isTop(triangle)).flat()
-    const top = topAt(each, bridges, x)
+    const sides = allOf(roadMesh(each, bridges, colours, FLAT)).filter((triangle) => !isTop(triangle)).flat()
+    const top = topAt(each, bridges, x, FLAT)
     assert.ok(top > 1.2)
     for (const [z, y] of [[-5.3, 0], [5.3, 0], [-5.3, top], [5.3, top]]) assert.ok(sides.some((corner) => close(corner.x, x) && close(corner.z, z) && close(corner.y, y)), `${each.id}: no side at x ${x}, z ${z}, y ${y}`)
   }
@@ -122,11 +123,11 @@ test('the sides of ramps and hills reach the ground', () => {
 
 test('the bridge of another road changes nothing', () => {
   const other = { ...over, id: 'c' }
-  assert.deepEqual(roadMesh(other, [deck], colours), roadMesh(other, [], colours))
+  assert.deepEqual(roadMesh(other, [deck], colours, FLAT), roadMesh(other, [], colours, FLAT))
 })
 
 test('the parts of a bridge road leave no gap', () => {
-  const mesh = roadMesh(over, [deck], colours)
+  const mesh = roadMesh(over, [deck], colours, FLAT)
   const flat = trianglesOf(mesh, mesh.flat).flat()
   const raised = trianglesOf(mesh, mesh.raised).filter(isTop).flat()
   const sections = [...new Set([...flat, ...raised].map(({ x }) => Math.round(x * 1e6) / 1e6))].sort((a, b) => a - b)
@@ -145,7 +146,7 @@ test('the parts of a bridge road leave no gap', () => {
 
 test('the triangles face out', () => {
   for (const { name, roads, bridges } of bridged.cases) {
-    const triangles = allOf(roadMesh(roads.find(({ id }) => id === bridges[0].road)!, bridges, colours))
+    const triangles = allOf(roadMesh(roads.find(({ id }) => id === bridges[0].road)!, bridges, colours, FLAT))
     const top = triangles.filter(isTop)
     const underside = triangles.filter((triangle) => !isTop(triangle) && triangle.every(({ y }) => y > 0 && y === triangle[0].y))
     assert.ok(top.length > 0 && top.every((triangle) => normalOf(triangle).y > 0), name)
@@ -154,7 +155,7 @@ test('the triangles face out', () => {
 
   // Raised at both ends: walls across there, and at the two ends of the deck
   const ends = road('b', [[0, 0, 2], [20, 0], [280, 0], [300, 0, 2]])
-  const upright = allOf(roadMesh(ends, [deck], colours)).filter((triangle) => !isTop(triangle))
+  const upright = allOf(roadMesh(ends, [deck], colours, FLAT)).filter((triangle) => !isTop(triangle))
   // A triangle at the foot of a ramp can have no area, so 0 is allowed
   const faces = (where: (corner: Corner) => boolean, out: (normal: { x: number; z: number }) => number) => {
     const found = upright.filter((triangle) => triangle.every(where)).map((triangle) => out(normalOf(triangle)))
@@ -173,12 +174,12 @@ test('a road of one point or two equal points has no triangles', () => {
   for (const points of [[], [[5, 5]], [[5, 5], [5, 5]]] satisfies RoadPoint[][]) {
     const dot = road('d', points)
     assert.equal(lengthOf(dot), 0)
-    assert.deepEqual(roadMesh(dot, [], colours), empty)
+    assert.deepEqual(roadMesh(dot, [], colours, FLAT), empty)
     assert.doesNotThrow(() => pointAt(dot, 3))
     assert.equal(nearestOn([5, 8], lineOf(points), 10), undefined)
   }
-  assert.deepEqual(roadMesh({ ...straight, width: 0 }, [], colours), empty)
-  assert.deepEqual(roadMesh({ ...straight, width: -3 }, [], colours), empty)
+  assert.deepEqual(roadMesh({ ...straight, width: 0 }, [], colours, FLAT), empty)
+  assert.deepEqual(roadMesh({ ...straight, width: -3 }, [], colours, FLAT), empty)
 
   near([lengthOf(straight)], [60])
   near(pointAt(straight, -5).at, [0, 0])
@@ -195,18 +196,18 @@ test('a road of one point or two equal points has no triangles', () => {
 test('a hole lies on the highest road that it is fully on', () => {
   const { roads, bridges } = bridged.cases[0]
   const hole = { id: 'h', asset: 'Road_Pothole', x: 0, z: 0, turn: 0 }
-  assert.equal(roadOfHole(hole, roads, bridges)?.id, 'r2')
-  assert.equal(roadOfHole(hole, roads.toReversed(), bridges)?.id, 'r2')
-  assert.equal(roadOfHole({ ...hole, x: 40 }, roads, bridges)?.id, 'r1')
-  assert.equal(roadOfHole({ ...hole, x: 20, z: 20 }, roads, bridges), undefined)
-  assert.equal(roadOfHole({ ...hole, asset: 'Road_Crater' }, roads, bridges), undefined)
+  assert.equal(roadOfHole(hole, roads, bridges, FLAT)?.id, 'r2')
+  assert.equal(roadOfHole(hole, roads.toReversed(), bridges, FLAT)?.id, 'r2')
+  assert.equal(roadOfHole({ ...hole, x: 40 }, roads, bridges, FLAT)?.id, 'r1')
+  assert.equal(roadOfHole({ ...hole, x: 20, z: 20 }, roads, bridges, FLAT), undefined)
+  assert.equal(roadOfHole({ ...hole, asset: 'Road_Crater' }, roads, bridges, FLAT), undefined)
   // At the same height the later road wins
-  assert.equal(roadOfHole(hole, roads, [])?.id, 'r2')
-  assert.equal(roadOfHole(hole, roads.toReversed(), [])?.id, 'r1')
+  assert.equal(roadOfHole(hole, roads, [], FLAT)?.id, 'r2')
+  assert.equal(roadOfHole(hole, roads.toReversed(), [], FLAT)?.id, 'r1')
   // A road of length 0 is not drawn, so no hole lies on it, however high its point is
   const dot = road('d', [[5, 0, 3], [5, 0, 3]])
-  assert.equal(roadOfHole({ ...hole, x: 5 }, [straight, dot], [])?.id, 'a')
-  assert.equal(roadOfHole({ ...hole, x: 5 }, [dot], []), undefined)
+  assert.equal(roadOfHole({ ...hole, x: 5 }, [straight, dot], [], FLAT)?.id, 'a')
+  assert.equal(roadOfHole({ ...hole, x: 5 }, [dot], [], FLAT), undefined)
 })
 
 test('nearestOn gives nothing past an end of the road', () => {
@@ -217,4 +218,53 @@ test('nearestOn gives nothing past an end of the road', () => {
   assert.equal(nearestOn([63, 0], line, 10), undefined)
   assert.equal(nearestOn([-3, 0], line, 10), undefined)
   assert.equal(nearestOn([30, 9], line, 5), undefined)
+})
+
+// -- Land --
+
+// Painted 5 m from x = -40 to 100 and z = -140 to -60
+const plateau: LandCorner[] = Array.from({ length: 36 * 21 }, (_, k): LandCorner => [Math.floor(k / 21) - 10, (k % 21) - 35, 5])
+const on = (roads: Road[], land: LandCorner[] = []) => groundOf({ roads, gates: [], land })
+const low = road('a', [[0, -100], [60, -100]])
+const high = road('a', [[0, -100, 2], [60, -100, 2]])
+const heightsOf = (corners: Corner[]) => [...new Set(corners.map(({ y }) => y.toFixed(6)))].sort()
+const sidesOf = (mesh: RoadMesh) => allOf(mesh).filter((triangle) => !isTop(triangle))
+
+test('the top of a road is the land under it and the heights of its points', () => {
+  assert.ok(close(topAt(low, [], 30, on([low], plateau)), 5))
+  const ground = on([high], plateau)
+  assert.ok(close(topAt(high, [], 30, ground), 7))
+  assert.ok(close(heightBeside(high, [], [30, -97], ground), 7))
+  assert.deepEqual(heightsOf(edgesOf(high, [], 0.5, ground).flat().map(([x, y, z]): Corner => ({ x, y, z, kind: 'road' }))), ['7.500000'])
+})
+
+test('a ramp of a bridge does not fill a pit', () => {
+  const pit = road('b', [[0, -100, -5], [300, -100, -5]], { ownHeight: true })
+  assert.equal(topAt(pit, [deck], 10, on([pit])), -5)
+})
+
+test('a road that lies on raised or sunk land is raised, with no sides and no end walls', () => {
+  const sunk = road('a', [[0, -100, -5], [60, -100, -5]], { ownHeight: true })
+  const risen = road('a', [[0, -100, 5], [60, -100, 5]], { ownHeight: true })
+  for (const [each, land, height] of [[low, plateau, 5], [sunk, [], -5], [risen, [], 5]] satisfies [Road, LandCorner[], number][]) {
+    const mesh = roadMesh(each, [], colours, on([each], land))
+    assert.equal(mesh.flat.length, 0, `${height}`)
+    assert.ok(mesh.raised.length > 0)
+    assert.deepEqual(sidesOf(mesh), [], `${height}`)
+    assert.deepEqual(heightsOf(cornersOf(mesh)), [height.toFixed(6)])
+  }
+})
+
+test('the sides and end walls of a road above the land go from the land to the road', () => {
+  const sides = sidesOf(roadMesh(high, [], colours, on([high], plateau)))
+  assert.deepEqual(heightsOf(sides.flat()), ['5.000000', '7.000000'])
+  for (const end of [0, 60]) assert.ok(sides.some((triangle) => triangle.every(({ x }) => close(x, end))), `no wall at ${end}`)
+})
+
+test('a road is flat only where it and the land at its edges are 0', () => {
+  // The land goes down to a road of "Own height" at 0
+  const cut = road('a', [[0, -100], [60, -100]], { ownHeight: true })
+  const mesh = roadMesh(cut, [], colours, on([cut], plateau))
+  assert.equal(mesh.raised.length, 0)
+  assert.ok(mesh.flat.length > 0)
 })

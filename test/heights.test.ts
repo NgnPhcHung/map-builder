@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { lineOf, stepsOf } from '../src/curve.ts'
 import type { RoadPoint } from '../src/curve.ts'
-import { heightAt, heightOf, percentOf, raisedOf, steepestOf, takeOffOf, withHeight } from '../src/heights.ts'
+import { hasHeights, heightAt, heightOf, percentOf, raisedOf, steepestOf, takeOffOf, withHeight } from '../src/heights.ts'
 
 const shared: { heightTolerance: number; steepestTolerance: number; roads: { name: string; points: RoadPoint[]; steepest: number; heights: { at: number; height: number }[] }[] } =
   JSON.parse(readFileSync(new URL('road-heights.json', import.meta.url), 'utf8'))
@@ -136,4 +136,17 @@ test('the speed agrees with a second difference of the height on random roads', 
     }
     assert.ok(Math.abs(takeOffOf(points) / speedOf(-lowest) - 1) < 1e-3, `road ${road}: ${takeOffOf(points)} and ${speedOf(-lowest)}`)
   }
+})
+
+test('a height below 0 counts as one above: hills, valleys, parts and speed', () => {
+  const up: RoadPoint[] = [[0, 0], [10, 0], [20, 0, 2], [30, 0], [40, 0]]
+  const down = up.map((point) => withHeight(point, -heightOf(point)))
+  assert.equal(hasHeights(down), true)
+  assert.equal(hasHeights([[0, 0, 0], [10, 0]]), false)
+  assert.deepEqual(raisedOf(down), raisedOf(up))
+  assert.equal(steepestOf(down), steepestOf(up))
+  assert.equal(percentOf(down), percentOf(up))
+  // The sharpest hill top of the valley is at its edges, where the sharpest bend up was on the hill
+  assert.ok(Number.isFinite(takeOffOf(down)))
+  assert.ok(takeOffOf([[0, 0], [50, 0, -5], [100, 0, -5]]) < Infinity)
 })

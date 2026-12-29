@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { bridgesOf } from '../src/bridges.ts'
 import type { Point } from '../src/curve.ts'
 import { createEditor, emptyMap } from '../src/editor.ts'
+import { FLAT } from '../src/ground.ts'
 import { endHandles, handlesOf, turnHandle, turnTo } from '../src/handles.ts'
 import { findItem } from '../src/items.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
@@ -61,12 +62,12 @@ test('a selected road has two handles, at the height of its ends; a thing has on
     holes: [{ id: 'h', asset: 'Road_Pothole', x: 90, z: 0, turn: 0 }],
     gates: [{ id: 'g', x: 0, z: -30, turn: 0, height: 3, width: 10.6 }],
   })
-  const { bridges } = bridgesOf(map.roads)
+  const { bridges } = bridgesOf(map)
   const of = (id: string) => handlesOf(picked(map, id).getSnapshot(), bridges, PIXEL).map(({ kind, level }) => [kind, Math.round(level * 100) / 100])
   assert.deepEqual(of('a'), [['start', 0], ['end', 4]])
   assert.deepEqual(of('o'), [['turn', 0]])
   assert.deepEqual(of('g'), [['turn', 3]])
-  const onRoad = topAt(hill, bridges, 90)
+  const onRoad = topAt(hill, bridges, 90, FLAT)
   assert.ok(onRoad > 1)
   const [[, level]] = of('h')
   assert.ok(Math.abs(Number(level) - onRoad) < 0.1, `${level}`)
@@ -94,4 +95,21 @@ test('turnTo: the angle of the mouse around the thing, with Shift in steps of 15
   assert.ok(Math.abs(turnTo([0, 0], twenty, false) - (20 * Math.PI) / 180) < 1e-9)
   assert.equal(turnTo([0, 0], twenty, true), Math.PI / 12)
   assert.equal(turnTo([0, 0], [10, 0.5], true), 0)
+})
+
+test('on painted land the handles are at the height of the land', () => {
+  // 5 m from x = -40 to 140 and z = -40 to 80
+  const land = Array.from({ length: 46 * 31 }, (_, k): [number, number, number] => [Math.floor(k / 31) - 10, (k % 31) - 10, 5])
+  const map = mapOf({
+    land,
+    roads: [road('a', [[0, 0], [60, 0]])],
+    objects: [{ id: 'o', asset: 'Rock_Single_A', x: 20, z: 40, turn: 0, scale: 1, seed: 0 }],
+    holes: [{ id: 'u', asset: 'Road_Pothole', x: 40, z: 40, turn: 0 }],
+    gates: [{ id: 'g', x: 60, z: 40, turn: 0, height: 3, width: 10.6 }],
+    walls: [{ id: 'w', asset: 'Wall_Stone', x: 80, z: 40, turn: 0, pieces: ['Straight'] }],
+  })
+  const of = (id: string) => handlesOf(picked(map, id).getSnapshot(), [], PIXEL).map(({ level }) => Math.round(level * 100) / 100)
+  assert.deepEqual(of('a'), [5, 5])
+  for (const id of ['o', 'u', 'w']) assert.deepEqual(of(id), [5], id)
+  assert.deepEqual(of('g'), [8])
 })

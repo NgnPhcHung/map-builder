@@ -11,7 +11,7 @@ export const heightOf = ([, , height = 0]: RoadPoint): number => height
 /** The point with this height. A height 0 is not written. */
 export const withHeight = ([x, z]: RoadPoint, height: number): RoadPoint => (height ? [x, z, height] : [x, z])
 
-export const hasHeights = (points: readonly RoadPoint[]): boolean => points.some((point) => heightOf(point) > 0)
+export const hasHeights = (points: readonly RoadPoint[]): boolean => points.some((point) => heightOf(point) !== 0)
 
 const profiles = new WeakMap<readonly RoadPoint[], Profile>()
 
@@ -52,6 +52,9 @@ function profileOf(points: RoadPoint[]): Profile {
   return profile
 }
 
+/** The metres along the road to each of its points. */
+export const pointMetres = (points: RoadPoint[]): readonly number[] => profileOf(points).at
+
 /** The height `at` metres along the road. Before and after it, the height of its end. */
 export function heightAt(points: RoadPoint[], metres: number): number {
   const { at, heights, slopes } = profileOf(points)
@@ -71,13 +74,25 @@ export function heightAt(points: RoadPoint[], metres: number): number {
 /** The steepest slope up or down, as rise per metre. */
 export const steepestOf = (points: RoadPoint[]): number => (hasHeights(points) ? profileOf(points).steepest : 0)
 
-/** The steepest slope for people: percent, rounded up to 0.1, so a slope over a limit never reads as the limit. */
-export const percentOf = (points: RoadPoint[]): number => Math.ceil(steepestOf(points) * 1000 - 1e-6) / 10
+// For people: percent, rounded up to 0.1, so a slope over a limit never reads as the limit
+const percent = (steepest: number) => Math.ceil(steepest * 1000 - 1e-6) / 10
+// km/h at which the ground falls away faster than a bike can. Infinity without a hill top
+const takeOff = (bend: number) => (bend < 0 ? Math.sqrt(9.81 / -bend) * 3.6 : Infinity)
+
+/** The steepest slope for people. */
+export const percentOf = (points: RoadPoint[]): number => percent(steepestOf(points))
 
 /** The lowest speed in km/h at which a bike leaves the ground on a hill top. Infinity without one. */
-export function takeOffOf(points: RoadPoint[]): number {
-  const bend = hasHeights(points) ? profileOf(points).bend : 0
-  return bend < 0 ? Math.sqrt(9.81 / -bend) * 3.6 : Infinity
+export const takeOffOf = (points: RoadPoint[]): number => takeOff(hasHeights(points) ? profileOf(points).bend : 0)
+
+/** `percentOf` and `takeOffOf` for heights taken at the places `at`, one for each metre and one at the end. The jump is from three places 5 m apart. */
+export function climbOf(heights: readonly number[], at: readonly number[]): { percent: number; takeOff: number } {
+  let steepest = 0
+  let bend = 0
+  // A last part of almost no length has no slope to speak of
+  for (let i = 1; i < at.length; i++) if (at[i] - at[i - 1] > 1e-6) steepest = Math.max(steepest, Math.abs(heights[i] - heights[i - 1]) / (at[i] - at[i - 1]))
+  for (let i = 5; i + 5 < at.length; i++) if (at[i + 5] - at[i] === 5) bend = Math.min(bend, (heights[i + 5] - 2 * heights[i] + heights[i - 5]) / 25)
+  return { percent: percent(steepest), takeOff: takeOff(bend) }
 }
 
 /** The parts with a height above 0 at one end or both, in metres along the road. */
@@ -85,5 +100,5 @@ export function raisedOf(points: RoadPoint[]): { from: number; to: number }[] {
   // A flat road needs no curve here
   if (!hasHeights(points)) return []
   const { at, heights } = profileOf(points)
-  return at.slice(1).flatMap((to, i) => (heights[i] > 0 || heights[i + 1] > 0 ? [{ from: at[i], to }] : []))
+  return at.slice(1).flatMap((to, i) => (heights[i] !== 0 || heights[i + 1] !== 0 ? [{ from: at[i], to }] : []))
 }

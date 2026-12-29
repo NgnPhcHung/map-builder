@@ -7,6 +7,8 @@ import { gridStep } from './camera.ts'
 import type { Point, RoadPoint } from './curve.ts'
 import { isPaintTool, isPlaceTool, mapWithDraft } from './editor.ts'
 import type { Editor } from './editor.ts'
+import { groundOf } from './ground.ts'
+import type { Ground } from './ground.ts'
 import type { MapFile } from './map-file.ts'
 import { createMarks } from './marks.ts'
 import type { Marks } from './marks.ts'
@@ -52,6 +54,7 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
   const boxRef = useRef<HTMLDivElement>(null)
   const scaleRef = useRef<HTMLDivElement>(null)
   const lengthRef = useRef<HTMLSpanElement>(null)
+  const heightRef = useRef<HTMLSpanElement>(null)
   const [ready, setReady] = useState(false)
   // Not dependencies of the effects: a new function must not build the view again
   const leave = useEffectEvent(fail)
@@ -60,8 +63,8 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
   // The scene and the camera live here, not in React state: a move renders nothing again.
   useEffect(() => {
     const root = rootRef.current, canvas = canvasRef.current, box = boxRef.current
-    const scale = scaleRef.current, length = lengthRef.current
-    if (!root || !canvas || !box || !scale || !length) return
+    const scale = scaleRef.current, length = lengthRef.current, height = heightRef.current
+    if (!root || !canvas || !box || !scale || !length || !height) return
     let renderer: WebGLRenderer
     try {
       renderer = new WebGLRenderer({ canvas, antialias: true })
@@ -72,7 +75,8 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
     }
     const top = createTopView(canvas, start)
     let mapScene: MapScene | undefined
-    let drawn: { map: MapFile; hand?: readonly RoadPoint[]; bridges: readonly Bridge[] } | undefined // what the scene shows; `hand`: a road drawn by hand now
+    // What the scene shows; `hand`: a road drawn by hand now. The marks need the same ground, and another one would be calculated anew each time
+    let drawn: { map: MapFile; hand?: readonly RoadPoint[]; bridges: readonly Bridge[]; ground: Ground } | undefined
     let marks: Marks | undefined
     let tools: ReturnType<typeof createTools> | undefined
     let mouse: Point | undefined // the place of the mouse on the ground
@@ -95,6 +99,11 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
       scale.style.width = `${metres * pixels}px`
       length.textContent = `${metres} m`
     }
+    /** The height of the land at the mouse, from the ground that is shown. */
+    const showHeight = () => {
+      const text = mouse && drawn ? `${Math.round(drawn.ground.landAt(mouse[0], mouse[1]) * 10) / 10} m` : ''
+      if (height.textContent !== text) height.textContent = text
+    }
     const repaint = () => {
       frame ||= requestAnimationFrame(paint)
     }
@@ -105,16 +114,18 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
       const hand = state.drawing ? state.draft : undefined
       if (mapScene && (state.map !== drawn?.map || hand !== drawn.hand || bridges !== drawn.bridges)) {
         // Only the scene has the road before the release: the saved map, undo and the check do not
-        mapScene.update(hand ? mapWithDraft(state) : state.map, bridges)
-        drawn = { map: state.map, hand, bridges }
+        const map = hand ? mapWithDraft(state) : state.map
+        mapScene.update(map, bridges)
+        drawn = { map: state.map, hand, bridges, ground: groundOf(map) }
       }
     }
     const paint = () => {
       frame = 0
       newest()
+      showHeight()
       if (marks) {
         const { errors, bridges } = checker.getSnapshot()
-        marks.update(editor.getSnapshot(), errors, bridges, mouse, editor.isDragging(), tools?.isTurning(), picture.getSnapshot())
+        marks.update(editor.getSnapshot(), errors, bridges, mouse, editor.isDragging(), tools?.isTurning(), picture.getSnapshot(), drawn?.ground)
       }
       render()
     }
@@ -174,7 +185,7 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
       const { map } = editor.getSnapshot()
       const { bridges } = checker.getSnapshot()
       mapScene = buildScene(map, bridges, models)
-      drawn = { map, bridges }
+      drawn = { map, bridges, ground: groundOf(map) }
       showPicture() // one that was loaded before
       marks = createMarks()
       mapScene.scene.add(marks.root)
@@ -194,6 +205,7 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
         moved: (place) => {
           mouse = place
           tellPlace(place)
+          showHeight()
           const { tool, draft } = editor.getSnapshot()
           // Only these go with the mouse
           if (isPaintTool(tool) || isPlaceTool(tool) || draft.length) repaint()
@@ -237,6 +249,8 @@ export function View3d({ editor, checker, picture, start, controls, showPlace, f
       <div className='scale' hidden={!ready}>
         <span ref={lengthRef} />
         <div ref={scaleRef} />
+        {/* No live region: a screen reader must not speak at each move */}
+        <span ref={heightRef} className='height' />
       </div>
     </div>
   )

@@ -254,3 +254,129 @@ test('a road in front of the garage above 0.1 m is a warning', () => {
   const wide = { ...road, id: 'r2', width: 30, points: [[-60, -10, 5], [60, -10, 5]] }
   assert.deepEqual(messages({ ...base, roads: [narrow, wide] }), [raised('r2', 5)])
 })
+
+// -- Painted land and "Own height" --
+
+const ownRoad = (points: unknown) => ({ ...road, points, ownHeight: true })
+
+test('land and "Own height" are read and written back the same', () => {
+  const value = { ...base, roads: [ownRoad([[-60, 0, -100], [0, 0], [60, 0, 100]])], land: [[-500, -500, -100], [20, 20, 0.1], [21, 20, 12.3], [500, 500, 100]] }
+  assert.equal(JSON.stringify(readMap(value).map), JSON.stringify(value))
+})
+
+test('a file without land and "Own height" is written back byte for byte, and no land is no field', () => {
+  const text = JSON.stringify({ ...base, gates, roads: [{ ...road, points: [[-60, 0], [0, 0, 2], [60, 0]] }], objects: [object], walls: [wall], holes: [hole], grass: [{ asset: 'Grass_Field_High_A', plates: [[1, -1, 2]] }] })
+  assert.equal(JSON.stringify(readMap(JSON.parse(text)).map), text)
+  assert.equal(JSON.stringify(readMap({ ...base, land: [] }).map), JSON.stringify(base))
+})
+
+test('a wrong corner of land is one error', () => {
+  const wrong: [unknown, string][] = [
+    [{}, 'land must be a list'],
+    [[[1, 1]], 'land: a corner must be [column, row, height], column and row whole numbers'],
+    [[[0.5, 0, 1]], 'land: a corner must be [column, row, height], column and row whole numbers'],
+    [[[0, 0, '1']], 'land: a corner must be [column, row, height], column and row whole numbers'],
+    [[[0, 0, NaN]], 'land: a corner must be [column, row, height], column and row whole numbers'],
+    [[[501, 0, 1]], 'land: a corner is more than 2000 m from 0'],
+    [[[0, -501, 1]], 'land: a corner is more than 2000 m from 0'],
+    [[[7, 7, 1], [7, 7, 2]], 'land: a corner is there twice'],
+    [[[0, 0, 0]], 'land: a corner at height 0 must be left out'],
+    [[[0, 0, 0.05]], 'land: a height must be in steps of 0.1'],
+    [[[0, 0, 100.1]], 'land: a height must be from -100 to 100'],
+    [[[0, 0, -100.1]], 'land: a height must be from -100 to 100'],
+    [Array.from({ length: 100001 }, (_, i) => [i % 500, Math.floor(i / 500), 1]), 'land has more than 100000 items'],
+  ]
+  for (const [land, message] of wrong) {
+    const value = { ...base, land }
+    assert.equal(readMap(value).map, undefined, message)
+    assert.deepEqual(messages(value), [`error m ${message}`])
+  }
+  assert.equal(LIMITS.land, 100000)
+})
+
+test('100000 corners are read', () => {
+  const land = Array.from({ length: 100000 }, (_, i) => [(i % 400) - 200, Math.floor(i / 400) + 40, 1])
+  assert.equal(readMap({ ...base, land }).map?.land?.length, 100000)
+})
+
+test('ownHeight is true or not there', () => {
+  for (const ownHeight of [false, 1, 'true', null, {}]) {
+    const value = { ...base, roads: [{ ...road, ownHeight }] }
+    assert.equal(readMap(value).map, undefined, String(ownHeight))
+    assert.deepEqual(messages(value), ['error r1 roads[0].ownHeight must be true'])
+  }
+})
+
+test('a road point goes below 0 only with "Own height"', () => {
+  const low = [[-60, -500], [60, -500, -100]]
+  assert.deepEqual(messages({ ...base, roads: [road, { ...road, id: 'r2', points: low }] }), ['error r2 roads[1].points[1][2] must be from 0 to 100'])
+  assert.deepEqual(readMap({ ...base, roads: [ownRoad(low)] }).map?.roads[0].points, low)
+  for (const height of [-100.001, 100.001]) assert.deepEqual(messages({ ...base, roads: [ownRoad([[0, 0], [60, 0, height]])] }), ['error r1 roads[0].points[1][2] must be from -100 to 100'])
+})
+
+// -- Warnings with the land --
+
+// Far from all roads and from the garage
+const farGates = [{ ...gate, x: 1000, z: 1000 }, { ...gate, id: 'g2', x: 1000, z: 1100 }]
+// Painted corners on the grid line z = row * 4, one for each column from `first` to `last`
+const paintedRow = (row: number, first: number, last: number, height: (column: number) => number) =>
+  Array.from({ length: last - first + 1 }, (_, i) => [first + i, row, height(first + i)]).filter(([, , at]) => at !== 0)
+const onLand = (points: unknown, land: unknown, patch: object = {}) => ({ ...base, gates: farGates, roads: [{ ...road, points, ...patch }], land })
+
+test('a road on hills is warned for the steepness and the jumps of its whole height', () => {
+  // Land up 25 % from x = -40 to x = 40, then 20 m high. The mean of 41 places keeps 25 % in the middle of the ramp.
+  // At the top the slope changes by 0.25 over 41 m: the bike leaves the ground from sqrt(9.81 * 41 / 0.25) * 3.6 = 144 km/h
+  const land = paintedRow(-125, -10, 25, (column) => Math.min(column + 10, 20))
+  const points = [[-100, -500], [100, -500]]
+  assert.deepEqual(messages(onLand(points, land)), [
+    'warning r1 the steepest place is 25 %, more than 12 % for asphalt',
+    'warning r1 at a hill top the bike leaves the ground from 144 km/h',
+  ])
+  // "Own height" keeps the road at 0: the land goes to the road
+  assert.deepEqual(messages(onLand(points, land, { ownHeight: true })), [])
+})
+
+test('a road that the land does not lift keeps the numbers of its own heights', () => {
+  const points = [[8, 0], [108, 0, 9]]
+  const own = messages(withPoints(points))
+  assert.equal(own.length, 2)
+  assert.deepEqual(messages({ ...withPoints(points), land: [[0, 200, 30]] }), own)
+})
+
+test('a gate on land that is not 0 is a warning, and so is a road end that the land lifts to a gate', () => {
+  // 3 m high up to x = 0, then down 5 % to 0 at x = 60
+  const land = paintedRow(-125, -30, 14, (column) => (column <= 0 ? 3 : (15 - column) / 5))
+  const gatesAt = (turn = 0) => [{ ...gate, x: -100, z: -500, turn }, { ...gate, id: 'g2', x: 100, z: -500 }]
+  assert.deepEqual(messages({ ...base, gates: gatesAt(), roads: [{ ...road, points: [[-100, -500], [100, -500]] }], land }), [
+    'warning r1 road r1 is at 3 m at gate 1, it must be 0 there',
+    'warning g1 gate 1 is on land at 3 m, the land must be 0 there',
+  ])
+  // Without a road: the gate is 10 m wide, and 5 m to the side the land is 1.5 m high. Turned by 90 degrees, it is not on that land
+  const beside = (turn: number) => messages({ ...base, roads: [], gates: gatesAt(turn), land: [[-25, -124, 2]] })
+  assert.deepEqual(beside(0), ['warning g1 gate 1 is on land at 1.5 m, the land must be 0 there'])
+  assert.deepEqual(beside(Math.PI / 2), [])
+  // A road that crosses 5 m before the end holds it at its own height, 0: the land under the road and the gate is 0 too
+  const crossing = { ...road, id: 'r2', points: [[95, -560], [95, -440]] }
+  const ending = { ...road, points: [[-100, -500], [100, -500]] }
+  assert.deepEqual(messages({ ...base, gates: gatesAt(), roads: [crossing, ending], land: [[25, -125, 3]] }), [])
+})
+
+test('the road at the garage is warned with the height of the land', () => {
+  const at = (height: number) => messages({ ...withPoints([[-60, 0], [60, 0]]), land: paintedRow(0, -20, 20, () => height) })
+  assert.deepEqual(at(1), ['warning r1 the road at the garage is at 1 m, it must be 0 there'])
+  assert.deepEqual(at(-1), ['warning r1 the road at the garage is at -1 m, it must be 0 there'])
+})
+
+test('two roads with a step of the land between them are one warning', () => {
+  const at = (id: string, z: number, height: number) => ({ ...road, id, ownHeight: true, points: [[-60, z, height], [60, z, height]] })
+  assert.deepEqual(messages({ ...base, gates: farGates, roads: [at('r1', -500, 3), at('r2', -518, 8)] }), [
+    'warning r1 road r1 is at 3 m and road r2 at 8 m beside each other, the land has a step between them',
+  ])
+  assert.deepEqual(messages({ ...base, gates: farGates, roads: [at('r1', -500, 3), at('r2', -518, 3.5)] }), [])
+})
+
+test('no more than 100 warnings about a step in the land', () => {
+  // 15 roads on top of each other, each 1 m higher than the one before: 105 pairs
+  const roads = Array.from({ length: 15 }, (_, i) => ({ ...road, id: `r${i}`, ownHeight: true, points: [[-60, -500, i], [60, -500, i]] }))
+  assert.equal(messages({ ...base, gates: farGates, roads }).length, 100)
+})

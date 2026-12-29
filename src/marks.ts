@@ -8,6 +8,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import type { Bridge } from './bridges.ts'
 import type { Point, RoadPoint } from './curve.ts'
 import type { EditorState } from './editor.ts'
+import type { Ground } from './ground.ts'
 import { GRIP, handlesOf } from './handles.ts'
 import type { Handle } from './handles.ts'
 import { KEEP_FREE } from './map-file.ts'
@@ -51,8 +52,8 @@ vec3 grown( const in vec3 place ) {
 
 export type Marks = {
   root: Object3D
-  /** `held`: a thing is dragged or painted now. `turning`: what is held is the handle of the turn. */
-  update: (state: EditorState, errors: ReadonlySet<string>, bridges: readonly Bridge[], mouse: Point | undefined, held: boolean, turning?: boolean, picture?: PictureState<Size>) => void
+  /** `held`: a thing is dragged or painted now. `turning`: what is held is the handle of the turn. `ground`: of the map that the scene shows. */
+  update: (state: EditorState, errors: ReadonlySet<string>, bridges: readonly Bridge[], mouse: Point | undefined, held: boolean, turning?: boolean, picture?: PictureState<Size>, ground?: Ground) => void
   /** Before each picture: balls, arrow and handles keep their size in pixels. */
   fit: (camera: OrthographicCamera, height: number) => void
   /** What the mouse is on, in pixels of the canvas: a ball, the arrow of the chosen point, or a handle. */
@@ -167,19 +168,19 @@ export function createMarks(): Marks {
     root.add(mesh)
     return mesh
   })
-  let shown: { state: EditorState; bridges: readonly Bridge[] } | undefined // what the handles are of
+  let shown: { state: EditorState; bridges: readonly Bridge[]; ground?: Ground } | undefined // what the handles are of
   let placed: Handle[] = [] // where they were put for the last picture
 
   return {
     root,
-    update(state, errors, bridges, mouse, held, turning, picture) {
+    update(state, errors, bridges, mouse, held, turning, picture, ground) {
       // No handle while another thing is held
-      shown = held && !turning ? undefined : { state, bridges }
-      const { map, selection, chosen: group, tool, painting, grassPainting, draft } = state
-      selected.set([map, selection, bridges, group], () => selectedLines(map, selection, bridges, group))
+      shown = held && !turning ? undefined : { state, bridges, ground }
+      const { map, selection, chosen: group, tool, painting, grassPainting, landBrush, draft } = state
+      selected.set([map, selection, bridges, group], () => selectedLines(map, selection, bridges, group, ground))
       // The lines are rings around objects only with a chosen group
       material.uniforms.least.value = group.length ? LEAST : 0
-      atMouse.set([tool, painting, grassPainting, draft, mouse], () => mouseLines(state, mouse))
+      atMouse.set([tool, painting, grassPainting, landBrush, draft, mouse], () => mouseLines(state, mouse, ground))
       // Where nothing can be: shown while something is added. With gates the garage is not there
       const adds = tool !== 'select' && tool !== 'scale' && tool !== 'picture' && !map.gates.length
       zone.set([adds], () => (adds ? [ZONE] : []))
@@ -196,7 +197,7 @@ export function createMarks(): Marks {
       // Slow with many errors, so they stay as they are during a drag or a stroke
       if (!held || left !== leftOut) {
         leftOut = left
-        bad.set([map, errors, bridges, left], () => errorLines(map, errors, bridges, selection))
+        bad.set([map, errors, bridges, left], () => errorLines(map, errors, bridges, selection, ground))
       }
       const object = map.objects.find(({ id }) => id === selection?.item)
       ring = object && { x: object.x, z: object.z, radius: ringOf(object) }
@@ -218,7 +219,7 @@ export function createMarks(): Marks {
     fit(camera, height) {
       const pixel = metresPerPixel(camera, height)
       // Their places are in pixels too, so they are found anew with each zoom
-      placed = shown ? handlesOf(shown.state, shown.bridges, pixel) : []
+      placed = shown ? handlesOf(shown.state, shown.bridges, pixel, shown.ground) : []
       for (const grip of Object.values(grips)) grip.visible = false
       for (const { kind, at: [x, z], level } of placed) {
         grips[kind].visible = true

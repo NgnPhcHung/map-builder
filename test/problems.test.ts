@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Found } from '../src/bridge-finder.ts'
+import type { BridgeMap, Found } from '../src/bridge-finder.ts'
 import { bridgesOf } from '../src/bridges.ts'
 import { createEditor, emptyMap } from '../src/editor.ts'
 import { exportMap, openFile } from '../src/files.ts'
@@ -8,7 +8,7 @@ import { readMap } from '../src/map-file.ts'
 import type { MapFile, Road } from '../src/map-file.ts'
 import { CHECK_DELAY, boxOf, createChecker } from '../src/problems.ts'
 
-const onPage = async (roads: Road[]) => bridgesOf(roads)
+const onPage = async (map: BridgeMap) => bridgesOf(map)
 
 const start = () => ({
   ...emptyMap(),
@@ -65,13 +65,13 @@ const crossing = (first: string, second: string): MapFile => ({
 /** A `find` that answers only when the test says so. */
 function late() {
   const calls: { roads: Road[]; answer: () => Promise<void> }[] = []
-  const find = (roads: Road[]) =>
+  const find = (map: BridgeMap) =>
     new Promise<Found>((resolve) => {
       const answer = async () => {
-        resolve(bridgesOf(roads))
+        resolve(bridgesOf(map))
         await new Promise(setImmediate)
       }
-      calls.push({ roads, answer })
+      calls.push({ roads: map.roads, answer })
     })
   return { calls, find }
 }
@@ -160,5 +160,27 @@ test('a crossing that is too short gives a warning with the road id, after the e
   checker.show([])
   assert.deepEqual(checker.getSnapshot().problems.map(({ id }) => id), ['b'])
   assert.deepEqual(readMap(map).problems.map(({ id }) => id), ['o1'])
+  stop()
+})
+
+test('the bridges are asked again when the land or the gates change, and an answer for the old land is dropped', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const map = crossing('a', 'b')
+  const editor = createEditor(map)
+  const { calls, find } = late()
+  const checker = createChecker(editor, find)
+  const stop = checker.start()
+  // Painted under the upper road, so there is no bridge on this land
+  editor.replaceMap({ ...map, land: [[-25, 0, 1]] })
+  t.mock.timers.tick(CHECK_DELAY)
+  assert.equal(calls.length, 2)
+  await calls[1].answer()
+  await calls[0].answer()
+  assert.deepEqual(checker.getSnapshot().bridges, [])
+  assert.ok(checker.getSnapshot().problems.some(({ message }) => message === 'no bridge over road a: the land must be at 0 there'))
+
+  editor.replaceMap({ ...editor.getSnapshot().map, gates: [{ id: 'g', x: 500, z: 500, turn: 0, height: 0, width: 10 }] })
+  t.mock.timers.tick(CHECK_DELAY)
+  assert.equal(calls.length, 3)
   stop()
 })

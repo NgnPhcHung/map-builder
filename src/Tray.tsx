@@ -8,6 +8,8 @@ import { Card } from './Card.tsx'
 import { WIDTHS, isCardTool } from './editor.ts'
 import type { Editor, EditorState, Surface, Tool } from './editor.ts'
 import { GROUPS, familyOf, labelOf, shapesOf } from './items.ts'
+import { LAND_STEPS } from './land.ts'
+import type { LandBrush } from './land.ts'
 import { NumberField, holeLabel, keepFocus } from './Panel.tsx'
 import { CARDS } from './pictures.ts'
 import { TABS, openTab, sizeText, tabOf, toolOfTab } from './tabs.ts'
@@ -17,6 +19,7 @@ export type TrayState = { folded: boolean; screenshot: boolean }
 
 const ROADS: [Surface, string][] = [['asphalt', 'Road'], ['dirt', 'Dirt road'], ['sand', 'Sand road'], ['wet', 'Wet road']]
 const DENSITIES: Density[] = ['thin', 'normal', 'dense']
+const LAND_MODES: [LandBrush['mode'], string][] = [['raise', 'Raise'], ['lower', 'Lower'], ['clear', 'Clear']]
 // Normal is the Low plates
 const GRASS_LABELS: Record<GrassKind, string> = { Field_High: 'High field', Plate_High: 'High plate', Field_Low: 'Normal field', Plate_Low: 'Normal plate', Field_Mix: 'Mixed field', Plate_Mix: 'Mixed plate' }
 
@@ -32,6 +35,7 @@ const HINTS: Record<Tool, string> = {
   brush: 'Hold and paint. Alt + paint removes this group. Escape cancels the stroke. Space + drag moves the map.',
   row: 'Hold and drag a line: the ticked kinds stand along it at an equal distance. Escape cancels the row. Space + drag moves the map.',
   grass: 'Hold and paint. Alt + paint removes all grass. Escape cancels the stroke. Space + drag moves the map.',
+  land: 'Hold and paint. One press is one step. Escape cancels the stroke. Space + drag moves the map.',
   hole: 'Click on a road to place a hole.',
   gate: 'Click to place a gate, 0 or 2 in a map. Near a road end it snaps to the end.',
   wall: 'Click to place a wall with one straight piece. It runs to +x, the hill is on the +z side.',
@@ -163,6 +167,18 @@ function grass(editor: Editor, { grassBrush, grassPainting, randomOn }: EditorSt
   }
 }
 
+function land(editor: Editor, { landBrush: { mode, radius, step } }: EditorState): Content {
+  return {
+    cards: LAND_MODES.map(([name, label]) => <Card key={name} name={name} label={label} pressed={mode === name} onClick={() => editor.setLand({ mode: name })} />),
+    fields: (
+      <>
+        <NumberField label='Radius (m)' shown={radius} min={BRUSH_RADIUS.min} max={BRUSH_RADIUS.max} commit={(next) => editor.setLand({ radius: next })} />
+        <NumberField label='Step (m)' shown={step} min={LAND_STEPS.min} max={LAND_STEPS.max} disabled={mode === 'clear'} commit={(next) => editor.setLand({ step: next })} />
+      </>
+    ),
+  }
+}
+
 function holes(editor: Editor, { tool, holeKind, randomOn }: EditorState): Content {
   return {
     cards: (
@@ -177,7 +193,7 @@ function holes(editor: Editor, { tool, holeKind, randomOn }: EditorState): Conte
   }
 }
 
-const CONTENT: Partial<Record<Tab, (editor: Editor, state: EditorState) => Content>> = { roads, nature, walls, grass, holes }
+const CONTENT: Partial<Record<Tab, (editor: Editor, state: EditorState) => Content>> = { roads, nature, walls, grass, land, holes }
 
 /** The tools at the bottom: tabs, and under them the cards and fields of the open one. `children`: the fields of the screenshot. */
 export function Tray({ editor, tray, setTray, children }: { editor: Editor; tray: TrayState; setTray: (next: TrayState) => void; children: ReactNode }) {

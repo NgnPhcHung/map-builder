@@ -7,8 +7,9 @@ import type { BufferGeometry, Scene } from 'three'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { bridgesOf } from '../src/bridges.ts'
+import { FLAT } from '../src/ground.ts'
 import type { Found } from '../src/items.ts'
-import type { GrassSquare, MapFile, Road } from '../src/map-file.ts'
+import type { GrassSquare, LandCorner, MapFile, Road } from '../src/map-file.ts'
 import { loadModels } from '../src/models.ts'
 import type { ModelFile } from '../src/models.ts'
 import { seenAt } from '../src/pick.ts'
@@ -17,7 +18,8 @@ import { toWorld } from '../src/picture.ts'
 import type { Place, Size } from '../src/picture.ts'
 import { plant } from '../src/plant.ts'
 import { topAt } from '../src/road-shape.ts'
-import { buildScene, landOf } from '../src/scene.ts'
+import { buildScene } from '../src/scene.ts'
+import { landOf } from '../src/scene-land.ts'
 import type { MapScene } from '../src/scene.ts'
 import { placesOf } from '../src/walls.ts'
 
@@ -26,7 +28,7 @@ const models = await loadModels(read)
 
 const mapOf = (patch: Partial<MapFile> = {}): MapFile => ({ version: 1, id: 'test', gates: [], roads: [], objects: [], walls: [], holes: [], ...patch })
 const road = (id: string, points: Road['points'], patch: Partial<Road> = {}): Road => ({ id, surface: 'asphalt', width: 10.6, points, ...patch })
-const build = (map: MapFile) => buildScene(map, bridgesOf(map.roads).bridges, models)
+const build = (map: MapFile) => buildScene(map, bridgesOf(map).bridges, models)
 const near = (actual: number, expected: number, within = 1e-4) => assert.ok(Math.abs(actual - expected) < within, `${actual} is not ${expected}`)
 
 function meshOf(scene: Scene, name: string): Mesh {
@@ -168,7 +170,7 @@ test('a hole on a hill lies on the road', () => {
   const { scene } = build(mapOf({ roads: [hill], holes: [{ id: 'h', asset: 'Road_Pothole_Giant', x: 50, z: 2, turn: 0.4 }] }))
   const hole = meshOf(scene, 'hole:h')
   for (const { x, y, z } of cornersOf(hole)) {
-    const above = y - topAt(hill, [], x)
+    const above = y - topAt(hill, [], x, FLAT)
     assert.ok(above > 0 && above < 0.03, `${above} above the road`)
     assert.ok(Math.abs(x - 50) < 1.4 && Math.abs(z - 2) < 1.4)
   }
@@ -321,7 +323,7 @@ test('dispose frees everything', () => {
   for (const map of [full, { ...full, gates: [{ id: 'g', x: 50, z: 20, height: 0, turn: 0, width: 10 }] }]) {
     const { scene, update, dispose } = build(map)
     // After changes: more things than there was room for, then nothing, then the first map again
-    for (const other of [base, mapOf(), map]) update(other, bridgesOf(other.roads).bridges)
+    for (const other of [base, mapOf(), map]) update(other, bridgesOf(other).bridges)
     const freed: number[] = []
     const watch = (listen: (on: () => void) => void) => {
       const i = freed.push(0) - 1
@@ -357,6 +359,15 @@ function shapeOf(geometry: BufferGeometry, from = 0, count = geometry.index?.cou
       return createHash('sha1').update(round(corners.flatMap((i) => [attribute.getX(i), attribute.getY(i), attribute.getZ(i)]))).digest('hex').slice(0, 12)
     })
     .join(' ')
+}
+
+/** The hills keep a place for each tile, so their order and their empty places can differ: the triangles that are drawn count. */
+function hillShapeOf({ drawRange, attributes: { position } }: BufferGeometry): string {
+  const corners = Array.from({ length: Math.min(position.count, drawRange.count) }, (_, i) => [position.getX(i), position.getY(i), position.getZ(i)])
+  const triangles = Array.from({ length: corners.length / 3 }, (_, i) => corners.slice(3 * i, 3 * i + 3))
+    .filter(([a, b]) => a.join() !== b.join())
+    .map((triangle) => round(triangle.flat()))
+  return createHash('sha1').update(triangles.sort().join(';')).digest('hex').slice(0, 12)
 }
 
 const lookOf = (material: Material) => `${material.polygonOffset ? material.polygonOffsetUnits : '-'} ${'color' in material && material.color instanceof Color ? material.color.getHexString() : '-'}`
@@ -403,7 +414,8 @@ function contentOf(scene: Scene, thingAt?: MapScene['thingAt']): string[] {
     if (object instanceof BatchedMesh) lines.push(...batchedOf(object, thingAt))
     else if (object instanceof Mesh) {
       const where = object instanceof InstancedMesh ? instancesOf(object) : round(object.matrixWorld.elements)
-      lines.push(`${object.parent?.name}/${object.name} ${object.renderOrder} ${lookOf(materialOf(object))} ${shapeOf(object.geometry)} ${where}`)
+      const shape = ['hills', 'contours', 'hills-depth'].includes(object.name) ? hillShapeOf(object.geometry) : shapeOf(object.geometry)
+      lines.push(`${object.parent?.name}/${object.name} ${object.renderOrder} ${lookOf(materialOf(object))} ${shape} ${where}`)
     }
   })
   return lines.sort()
@@ -416,7 +428,7 @@ function same(before: MapFile, after: MapFile) {
   assert.notDeepEqual(seen(build(after)), seen(build(before)), 'the change is not seen')
   const kept = build(before)
   for (const map of [after, before]) {
-    kept.update(map, bridgesOf(map.roads).bridges)
+    kept.update(map, bridgesOf(map).bridges)
     assert.deepEqual(seen(kept), seen(build(map)))
   }
 }
@@ -487,7 +499,7 @@ test('a road that went, and one that came', () => {
 
 test('a bridge that comes later', () => {
   const kept = build(base)
-  const { bridges } = bridgesOf(base.roads)
+  const { bridges } = bridgesOf(base)
   assert.ok(bridges.length)
   for (const found of [[], bridges]) {
     kept.update(base, found)
@@ -593,7 +605,7 @@ test('what leaves the scene is freed, and nothing else', () => {
     holes: [cross, { ...flat, x: -50 }, up],
     gates: [first, { ...second, x: 90 }],
     grass: [{ ...grassLists.high, plates: grassLists.high.plates.slice(1) }, grassLists.low],
-  }, bridgesOf(base.roads).bridges)
+  }, bridgesOf(base).bridges)
   const after = owned()
   for (const part of before.keys()) assert.equal(freed.get(part) ?? 0, after.has(part) ? 0 : 1)
   assert.ok(freed.size >= 5)
@@ -809,7 +821,7 @@ test('a raised part of a road has an edge on both sides: dark where it is level,
     for (let i = 1; i < own.length; i++) near(own[i].a.x, own[i - 1].b.x)
   }
   for (const { a, b, colour } of pieces) {
-    near(a.y, topAt(hill, [], a.x) + 0.05, 0.001)
+    near(a.y, topAt(hill, [], a.x, FLAT) + 0.05, 0.001)
     assert.equal(colour, a.x > 39.5 && b.x < 80.5 ? LEVEL : SLOPE, `${a.x}`)
   }
   const line = meshOf(scene, 'edges:r')
@@ -828,7 +840,7 @@ test('a bridge has edges from foot to foot, and they go with it', () => {
   const low = road('low', [[-200, 0], [200, 0]]), high = road('high', [[0, -200], [0, 200]])
   const { scene, update } = build(mapOf({ roads: [low, high] }))
   assert.equal(scene.getObjectByName('edges:low'), undefined)
-  const [{ from, to, ramp }] = bridgesOf([low, high]).bridges
+  const [{ from, to, ramp }] = bridgesOf({ roads: [low, high], gates: [] }).bridges
   const pieces = edgesIn(scene, 'high')
   near(Math.min(...pieces.map(({ a }) => a.z)), from - ramp - 200, 1)
   near(Math.max(...pieces.map(({ b }) => b.z)), to + ramp - 200, 1)
@@ -1090,4 +1102,24 @@ test('dispose frees the screenshot', () => {
   other.picture(loadedOf({}, { shown: false }))
   other.dispose()
   assert.equal(count, 2)
+})
+
+// Painted 5 m from x = -40 to 140 and z = -140 to -60
+const plateau: LandCorner[] = Array.from({ length: 46 * 21 }, (_, k): LandCorner => [Math.floor(k / 21) - 10, (k % 21) - 35, 5])
+
+test('the land moves the roads on it and their holes, and only them', () => {
+  const a = road('a', [[0, -100], [100, -100]]), b = road('b', [[0, 500], [100, 500]])
+  const map = mapOf({ roads: [a, b], holes: [{ id: 'h', asset: 'Road_Pothole', x: 50, z: -100, turn: 0 }] })
+  const { scene, update } = build(map)
+  const kept = meshOf(scene, 'road:b:flat').geometry
+  update({ ...map, land: plateau }, [])
+  assert.equal(scene.getObjectByName('road:a:flat'), undefined)
+  for (const { y } of cornersOf(meshOf(scene, 'road:a:raised'))) near(y, 5)
+  for (const { y } of cornersOf(meshOf(scene, 'hole:h'))) near(y, 5.01, 0.001)
+  assert.equal(meshOf(scene, 'road:b:flat').geometry, kept)
+  update(map, [])
+  assert.ok(scene.getObjectByName('road:a:flat'))
+  assert.equal(meshOf(scene, 'road:b:flat').geometry, kept)
+  same(map, { ...map, land: plateau })
+  same({ ...map, land: plateau }, map)
 })

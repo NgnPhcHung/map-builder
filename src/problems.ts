@@ -1,11 +1,12 @@
 // The list of problems: checked a short time after the last change.
 import { afterChange } from './autosave.ts'
+import { sameBridges } from './bridge-finder.ts'
 import type { FindBridges, Found } from './bridge-finder.ts'
 import type { Box, RoadPoint } from './curve.ts'
 import type { Editor } from './editor.ts'
 import { findItem } from './items.ts'
 import { readMap } from './map-file.ts'
-import type { MapFile, Problem, Road } from './map-file.ts'
+import type { MapFile, Problem } from './map-file.ts'
 import { areaOf } from './walls.ts'
 
 export const CHECK_DELAY = 500
@@ -13,7 +14,7 @@ export const CHECK_DELAY = 500
 export function createChecker(editor: Editor, find: FindBridges) {
   let checked: MapFile | undefined
   let shown: Problem[] = []
-  let asked: Road[] | undefined
+  let asked: MapFile | undefined
   let found: Found = { bridges: [], warnings: [] }
   let state: { problems: Problem[]; errors: ReadonlySet<string>; bridges: Found['bridges'] } = { problems: [], errors: new Set(), bridges: [] }
   const listeners = new Set<() => void>()
@@ -26,14 +27,14 @@ export function createChecker(editor: Editor, find: FindBridges) {
   }
   /** The bridges and their warnings come later; until then the last ones stay. */
   const ask = () => {
-    const { roads } = editor.getSnapshot().map
-    if (roads === asked) return
-    asked = roads
-    void find(roads).then((answer) => {
+    const { map } = editor.getSnapshot()
+    if (asked && sameBridges(asked, map)) return
+    asked = map
+    void find(map).then((answer) => {
       // A late answer must never replace a newer one
-      if (roads !== editor.getSnapshot().map.roads) {
-        // Ask again if an undo brings these roads back
-        if (asked === roads) asked = undefined
+      if (!sameBridges(map, editor.getSnapshot().map)) {
+        // Ask again if an undo brings this map back
+        if (asked === map) asked = undefined
         return
       }
       found = answer
